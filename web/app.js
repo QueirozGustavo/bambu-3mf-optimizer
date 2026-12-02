@@ -9,6 +9,8 @@ const btnSample = document.getElementById("btn-sample");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
+const optAutoOrient = document.getElementById("opt-auto-orient");
+const optOrientGoal = document.getElementById("opt-orient-goal");
 
 const engineStatus = document.getElementById("engine-status");
 const engineStatusText = document.getElementById("engine-status-text");
@@ -18,6 +20,7 @@ const progressText = document.getElementById("progress-text");
 const resultsSection = document.getElementById("results-section");
 const resultsHeading = document.getElementById("results-heading");
 const resultsList = document.getElementById("results-list");
+const btnRerun = document.getElementById("btn-rerun");
 const btnDownloadAll = document.getElementById("btn-download-all");
 const btnClear = document.getElementById("btn-clear");
 
@@ -422,12 +425,18 @@ function currentOptions() {
     preserveManual: optPreserveManual.checked,
     analyzeGeometry: optAnalyzeGeometry.checked,
     dryRun: optDryRun.checked,
+    autoOrient: Boolean(optAutoOrient && optAutoOrient.checked),
+    orientGoal: (optOrientGoal && optOrientGoal.value) || "hide_front",
   };
 }
 
 function updateButtons() {
   btnBrowse.disabled = isBusy;
   btnSample.disabled = isBusy;
+  if (btnRerun) {
+    btnRerun.disabled = isBusy;
+    btnRerun.hidden = loadedInputs.length === 0;
+  }
   if (btnRerunPaint) {
     btnRerunPaint.disabled = isBusy;
     btnRerunPaint.hidden = !(paintState.image && loadedInputs.length > 0);
@@ -699,6 +708,17 @@ function renderResultCard(payload, outBuffer) {
     }
   }
 
+  const orient = payload.orientation;
+  if (orient && orient.applied) {
+    subline.append(
+      el(
+        "span",
+        "status-tag status-tag--ok",
+        `Auto-rotated · ${orient.applied_count} ${orient.applied_count === 1 ? "part" : "parts"}`
+      )
+    );
+  }
+
   if (payload.output_name && payload.filename) {
     subline.append(el("span", "", `from ${payload.filename}`));
   }
@@ -837,6 +857,11 @@ function renderResultCard(payload, outBuffer) {
   const parts = visuals.parts || [];
   if (parts.length > 0) {
     card.append(buildPartsCalculator(parts));
+  }
+
+  // Orientation Analysis & Auto-Rotation
+  if (payload.orientation && (payload.orientation.parts || []).length > 0) {
+    card.append(buildOrientationPanel(payload.orientation));
   }
 
   // Warnings
@@ -1119,6 +1144,114 @@ function buildPartsCalculator(parts) {
   return details;
 }
 
+function buildOrientationPanel(orient) {
+  const parts = orient.parts || [];
+  const recCount = orient.recommended_count || 0;
+  const appliedCount = orient.applied_count || 0;
+
+  const details = el("details", "orient-panel");
+  if (recCount > 0 || appliedCount > 0) {
+    details.open = true;
+  }
+
+  const summary = el("summary", "parts-summary");
+  const left = el("span", "parts-summary-left");
+  const goalLabel = orient.goal === "hide_front" ? "Hide front supports" : "Min supports & stability";
+  left.append(
+    el("span", "", "Orientation Analysis"),
+    el("span", "parts-count-badge", goalLabel)
+  );
+
+  const right = el("span", "parts-summary-right");
+  if (appliedCount > 0) {
+    right.append(
+      el("span", "parts-summary-highlight", `Rotated ${appliedCount} ${appliedCount === 1 ? "part" : "parts"}`)
+    );
+  } else if (recCount > 0) {
+    right.append(
+      el("span", "parts-summary-highlight", `${recCount} better ${recCount === 1 ? "angle" : "angles"} found`)
+    );
+  } else {
+    right.append(el("span", "", "All parts already optimal"));
+  }
+  const glyph = el("span", "parts-summary-toggle", details.open ? "−" : "+");
+  right.append(glyph);
+  summary.append(left, right);
+  details.append(summary);
+
+  details.addEventListener("toggle", () => {
+    glyph.textContent = details.open ? "−" : "+";
+  });
+
+  const list = el("div", "orient-list");
+  for (const p of parts) {
+    const row = el("div", "orient-row");
+    const info = el("div", "orient-part-info");
+    info.append(el("span", "part-name-text", p.name));
+
+    if (p.applied) {
+      info.append(el("span", "status-tag status-tag--ok", "Applied"));
+      info.append(el("span", "orient-angle", p.rotation_label));
+    } else if (p.recommended) {
+      info.append(el("span", "status-tag status-tag--warn", "Recommended"));
+      info.append(el("span", "orient-angle", p.rotation_label));
+    } else {
+      info.append(el("span", "status-tag status-tag--neutral", "Optimal"));
+    }
+
+    const metrics = el("div", "orient-metrics");
+    if (p.recommended) {
+      metrics.append(el("span", "orient-gain", p.reason));
+      metrics.append(
+        el(
+          "span",
+          "",
+          `Overhang: ${p.before.overhang_area} → ${p.after.overhang_area} mm²`
+        )
+      );
+      metrics.append(
+        el(
+          "span",
+          "",
+          `Bed: ${p.before.bed_contact} → ${p.after.bed_contact} mm²`
+        )
+      );
+    } else {
+      metrics.append(
+        el(
+          "span",
+          "",
+          `Overhang: ${p.before.overhang_area} mm² · Bed: ${p.before.bed_contact} mm²`
+        )
+      );
+    }
+
+    row.append(info, metrics);
+    list.append(row);
+  }
+  details.append(list);
+
+  if (orient.skipped_manual_supports) {
+    details.append(
+      el(
+        "div",
+        "orient-note",
+        "Auto-rotation skipped because this model has painted supports or support enforcers — rotate manually in Bambu Studio if desired."
+      )
+    );
+  } else if (recCount > 0 && appliedCount === 0) {
+    details.append(
+      el(
+        "div",
+        "orient-note",
+        "Advisory only — check “Auto-rotate for best orientation” above and click “Re-run with current options” to apply directly to your .3mf."
+      )
+    );
+  }
+
+  return details;
+}
+
 // ==========================================================================
 // Event Wiring
 // ==========================================================================
@@ -1183,6 +1316,9 @@ btnDownloadAll.addEventListener("click", () => {
 });
 
 btnClear.addEventListener("click", () => clearResults(true));
+if (btnRerun) {
+  btnRerun.addEventListener("click", rerunLoadedWithPaint);
+}
 
 // Reference image auto-painter events
 btnAttachImage.addEventListener("click", () => imageInput.click());

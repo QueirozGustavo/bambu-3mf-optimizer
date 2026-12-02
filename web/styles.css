@@ -1572,6 +1572,81 @@ main {
   color: var(--ink-secondary);
 }
 
+/* Orientation Analysis Panel */
+.options-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-strong);
+  display: inline-block;
+}
+
+.orient-panel {
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.orient-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.orient-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 11px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+
+.orient-row:last-child {
+  border-bottom: none;
+}
+
+.orient-part-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.orient-angle {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.orient-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.orient-gain {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.orient-note {
+  padding: 9px 22px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  background: var(--bg-inset);
+  border-top: 1px solid var(--border-subtle);
+}
+
 /* ==========================================================================
    Guarantees Strip & Footer
    ========================================================================== */

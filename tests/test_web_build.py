@@ -290,3 +290,113 @@ def test_worker_bridge_paints_nested_component_model_preserving_namespaces():
         assert len(cfg["flush_volumes_matrix"]) == 9
         assert len(cfg["flush_volumes_vector"]) == 6
         assert len(cfg["different_settings_to_system"]) == 5
+
+
+def test_worker_bridge_orientation_advisor_and_auto_rotate():
+    bridge = _load_worker_bridge()
+    sample_bytes = bridge["make_sample_3mf"]()
+
+    # 1) Advisory only (auto_orient=False): detects slender 10x10x80 tower can lie flat
+    adv_json, adv_bytes = bridge["optimize_bytes"](
+        "sample_a1_tower.3mf", sample_bytes, False, False, True, "", None, False, "min_supports"
+    )
+    adv = json.loads(adv_json)
+    orient = adv["orientation"]
+    assert orient["applied"] is False
+    assert orient["recommended_count"] >= 1
+    by_name = {p["name"]: p for p in orient["parts"]}
+    assert by_name["A1_Demo_Tower"]["recommended"] is True
+    assert by_name["A1_Demo_Tower"]["after"]["bed_contact"] > by_name["A1_Demo_Tower"]["before"]["bed_contact"]
+    assert by_name["A1_Tower_Base"]["recommended"] is False
+
+    # 2) Opt-in auto_orient=True: updates transform on <item> and re-grounds cleanly to Z=0
+    rot_json, rot_bytes = bridge["optimize_bytes"](
+        "sample_a1_tower.3mf", sample_bytes, False, False, True, "", None, True, "min_supports"
+    )
+    rot = json.loads(rot_json)
+    assert rot["orientation"]["applied"] is True
+    assert rot["orientation"]["applied_count"] == 1
+    parts_after = {p["name"]: p for p in rot["visuals"]["parts"]}
+    assert parts_after["A1_Demo_Tower"]["height"] == 10.0
+    assert parts_after["A1_Demo_Tower"]["contact_area"] == 800.0
+    assert parts_after["A1_Tower_Base"]["height"] == 22.0
+
+    with zipfile.ZipFile(io.BytesIO(rot_bytes)) as zf:
+        assert zf.testzip() is None
+        root_xml = zf.read("3D/3dmodel.model").decode("utf-8")
+        assert 'transform="' in root_xml
+
+
+def test_worker_bridge_orientation_hides_front_overhangs_and_respects_manual_supports():
+    bridge = _load_worker_bridge()
+    settings = {
+        "printer_model": "Bambu Lab A1",
+        "filament_type": ["PLA"],
+        "layer_height": "0.2",
+        "sparse_infill_pattern": "gyroid",
+        "different_settings_to_system": ["", "", ""],
+    }
+    # Inverted overhang wedge facing -Y (front) and -Z: front-facing overhang at z=20..40
+    # Vertices define a flat bottom at z=0 and a large front face sloping outward as z increases
+    model_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model" name="FrontOverhangBust">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="20" z="0"/>
+          <vertex x="30" y="20" z="0"/>
+          <vertex x="30" y="40" z="0"/>
+          <vertex x="0" y="40" z="0"/>
+          <vertex x="0" y="0" z="30"/>
+          <vertex x="30" y="0" z="30"/>
+          <vertex x="30" y="40" z="30"/>
+          <vertex x="0" y="40" z="30"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/>
+          <triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/>
+          <triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/>
+          <triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="1" v2="2" v3="6"/>
+          <triangle v1="1" v2="6" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/>
+          <triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="3" v2="0" v3="4"/>
+          <triangle v1="3" v2="4" v3="7"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="1"/></build>
+</model>
+"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Metadata/project_settings.config", json.dumps(settings))
+        zf.writestr("3D/3dmodel.model", model_xml)
+
+    json_text, _ = bridge["optimize_bytes"](
+        "bust.3mf", buf.getvalue(), False, False, True, "", None, True, "hide_front"
+    )
+    payload = json.loads(json_text)
+    part_orient = payload["orientation"]["parts"][0]
+    assert part_orient["recommended"] is True
+    assert part_orient["applied"] is True
+    assert part_orient["after"]["front_overhang_area"] == 0.0
+
+    # If the model has painted supports, auto_orient must NOT apply rotation
+    painted_xml = model_xml.replace('<triangle v1="0" v2="1" v3="5"/>', '<triangle v1="0" v2="1" v3="5" paint_supports="1"/>')
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w") as zf:
+        zf.writestr("Metadata/project_settings.config", json.dumps(settings))
+        zf.writestr("3D/3dmodel.model", painted_xml)
+
+    skip_json, _ = bridge["optimize_bytes"](
+        "bust_painted_sup.3mf", buf2.getvalue(), False, False, True, "", None, True, "hide_front"
+    )
+    skip_payload = json.loads(skip_json)
+    assert skip_payload["orientation"]["applied"] is False
+    assert skip_payload["orientation"]["skipped_manual_supports"] is True
