@@ -50,6 +50,17 @@ bambu3mf-optimize ~/Prints --watch      # agent mode: optimizes new/changed file
 - [`prompts/system_prompt.md`](prompts/system_prompt.md) is a standalone system prompt you can paste into any LLM that has a code tool.
 - **GitHub Action** ([`.github/workflows/optimize-3mf.yml`](.github/workflows/optimize-3mf.yml)): push `.3mf` files to the repo (or run it manually) and download the optimized files plus a report from the run's artifacts.
 
+## Web App (GitHub Pages)
+A zero-backend browser app lives in [`web/`](web/). It runs the exact `bambu3mf_optimizer` Python package locally in your browser via WebAssembly ([Pyodide](https://pyodide.org/)), so `.3mf` files never leave the user's device.
+
+- **Automatic deployment:** [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml) builds and publishes the app to GitHub Pages on every push to `main`.
+- **One-time setup:** In your repository on GitHub, go to **Settings → Pages → Build and deployment → Source** and choose **GitHub Actions**. Your shareable URL will be `https://<your-username>.github.io/bambu-3mf-optimizer/`.
+- **Preview locally:**
+  ```bash
+  python scripts/build_pages.py --output dist
+  python -m http.server --directory dist 8000
+  ```
+
 ## Development
 ```bash
 pip install -e '.[dev]'
@@ -58,3 +69,4 @@ pytest
 
 ## License
 MIT
+

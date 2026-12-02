@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Assemble the static GitHub Pages bundle into ``dist/`` (stdlib only).
+
+Copies ``web/*`` to the output root and copies the pure-Python
+``bambu3mf_optimizer`` modules into ``python/bambu3mf_optimizer/`` so Pyodide
+loads the exact repository implementation without duplicating code.
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = ROOT / "web"
+PKG_DIR = ROOT / "bambu3mf_optimizer"
+PKG_FILES = ("__init__.py", "geometry.py", "optimizer.py", "report.py")
+
+
+def build(output_dir: Path) -> Path:
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    for item in WEB_DIR.iterdir():
+        dest = output_dir / item.name
+        if item.is_dir():
+            shutil.copytree(item, dest)
+        else:
+            shutil.copy2(item, dest)
+
+    py_dest = output_dir / "python" / "bambu3mf_optimizer"
+    py_dest.mkdir(parents=True, exist_ok=True)
+    for name in PKG_FILES:
+        src = PKG_DIR / name
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing package file: {src}")
+        shutil.copy2(src, py_dest / name)
+
+    (output_dir / ".nojekyll").write_text("", encoding="utf-8")
+    return output_dir
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the static GitHub Pages site.")
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=ROOT / "dist",
+        help="Destination directory (default: dist/)",
+    )
+    args = parser.parse_args()
+    out = build(args.output.resolve())
+    print(f"Built static site in {out}")
+
+
+if __name__ == "__main__":
+    main()
