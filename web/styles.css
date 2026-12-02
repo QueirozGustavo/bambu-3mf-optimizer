@@ -429,6 +429,188 @@ main {
 }
 
 /* ==========================================================================
+   Optional Reference Image Auto-Painter Panel
+   ========================================================================== */
+
+.paint-panel {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.paint-panel.is-dragover {
+  background: var(--accent-soft);
+}
+
+.paint-bar-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 13px 22px;
+}
+
+.paint-bar-empty[hidden],
+.paint-bar-active[hidden] {
+  display: none;
+}
+
+.paint-bar-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.paint-bar-text strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.paint-bar-text code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-primary);
+}
+
+.paint-bar-active {
+  padding: 16px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--bg-surface-hover);
+}
+
+.paint-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.paint-source {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.paint-preview-thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  object-fit: cover;
+  background: var(--bg-inset);
+  flex-shrink: 0;
+}
+
+.paint-source-info {
+  min-width: 0;
+}
+
+.paint-filename {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paint-source-sub {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+}
+
+.paint-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.paint-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+}
+
+.paint-select-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.paint-palette-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.paint-palette-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.palette-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.palette-chip:hover {
+  border-color: var(--accent);
+}
+
+.palette-color-input {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.palette-color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.palette-color-input::-webkit-color-swatch {
+  border: 1px solid hsla(214, 24%, 13%, 0.22);
+  border-radius: 50%;
+}
+
+.palette-color-input::-moz-color-swatch {
+  border: 1px solid hsla(214, 24%, 13%, 0.22);
+  border-radius: 50%;
+}
+
+/* ==========================================================================
    Options Bar
    ========================================================================== */
 

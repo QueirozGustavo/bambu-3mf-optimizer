@@ -101,6 +101,94 @@
           </div>
         </div>
 
+        <div id="paint-panel" class="paint-panel" aria-label="Optional reference image auto-painter">
+          <input
+            id="image-input"
+            class="file-input-hidden"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            aria-label="Choose optional reference image for auto-painting"
+          />
+
+          <div id="paint-empty" class="paint-bar-empty">
+            <div class="paint-bar-text">
+              <strong>Optional: Paint from reference picture</strong>
+              <span>Attach an image to auto-paint unpainted <code>.3mf</code> models into AMS filament colors</span>
+            </div>
+            <button id="btn-attach-image" class="btn btn-secondary btn-sm" type="button">
+              Attach image
+            </button>
+          </div>
+
+          <div id="paint-active" class="paint-bar-active" hidden>
+            <div class="paint-top-row">
+              <div class="paint-source">
+                <img id="paint-preview-img" class="paint-preview-thumb" alt="Reference image preview" />
+                <div class="paint-source-info">
+                  <div id="paint-filename" class="paint-filename">reference.png</div>
+                  <div class="paint-source-sub">Quantized AMS projection · click any swatch below to edit color</div>
+                </div>
+              </div>
+              <div class="paint-source-actions">
+                <button id="btn-rerun-paint" class="btn btn-primary btn-sm" type="button" hidden>
+                  Re-paint loaded .3mf
+                </button>
+                <button id="btn-change-image" class="btn btn-secondary btn-sm" type="button">
+                  Change
+                </button>
+                <button id="btn-remove-image" class="btn btn-ghost btn-sm" type="button">
+                  Remove
+                </button>
+              </div>
+            </div>
+
+            <div class="paint-controls-row">
+              <label class="paint-select-group" for="paint-color-count">
+                <span>AMS colors</span>
+                <select id="paint-color-count" class="axis-select">
+                  <option value="2">2 colors</option>
+                  <option value="3">3 colors</option>
+                  <option value="4" selected>4 colors (1 AMS)</option>
+                  <option value="6">6 colors</option>
+                  <option value="8">8 colors (2 AMS)</option>
+                </select>
+              </label>
+
+              <label class="paint-select-group" for="paint-projection">
+                <span>Projection</span>
+                <select id="paint-projection" class="axis-select">
+                  <option value="front" selected>Front (X–Z)</option>
+                  <option value="top">Top (X–Y)</option>
+                  <option value="side">Side (Y–Z)</option>
+                </select>
+              </label>
+
+              <label class="option-toggle" for="paint-mirror">
+                <input id="paint-mirror" type="checkbox" checked />
+                <span>Mirror front → back</span>
+              </label>
+
+              <label class="option-toggle" for="paint-only-uncolored">
+                <input id="paint-only-uncolored" type="checkbox" checked />
+                <span>Only if unpainted</span>
+              </label>
+
+              <label class="option-toggle" for="paint-autocrop">
+                <input id="paint-autocrop" type="checkbox" checked />
+                <span>Auto-crop background</span>
+              </label>
+            </div>
+
+            <div class="paint-palette-bar">
+              <span class="ams-strip-label">Palette</span>
+              <div id="paint-palette-list" class="paint-palette-list"></div>
+              <button id="btn-reset-palette" class="parts-mini-link" type="button">
+                Reset colors
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div class="options-bar" aria-label="Optimization options">
           <label class="option-toggle" for="opt-preserve-manual">
             <input id="opt-preserve-manual" type="checkbox" />
