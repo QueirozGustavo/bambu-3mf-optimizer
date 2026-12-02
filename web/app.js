@@ -21,6 +21,30 @@ const resultsList = document.getElementById("results-list");
 const btnDownloadAll = document.getElementById("btn-download-all");
 const btnClear = document.getElementById("btn-clear");
 
+const previewDialog = document.getElementById("preview-dialog");
+const previewDialogTitle = document.getElementById("preview-dialog-title");
+const previewDialogImg = document.getElementById("preview-dialog-img");
+const previewDialogClose = document.getElementById("preview-dialog-close");
+
+function openPreviewModal(title, dataUrl) {
+  if (!previewDialog) return;
+  previewDialogTitle.textContent = title;
+  previewDialogImg.src = dataUrl;
+  previewDialogImg.alt = title;
+  if (typeof previewDialog.showModal === "function") {
+    previewDialog.showModal();
+  }
+}
+
+if (previewDialog && previewDialogClose) {
+  previewDialogClose.addEventListener("click", () => previewDialog.close());
+  previewDialog.addEventListener("click", (e) => {
+    if (e.target === previewDialog) {
+      previewDialog.close();
+    }
+  });
+}
+
 let worker = null;
 let jobCounter = 0;
 let isBusy = false;
@@ -245,6 +269,9 @@ function renderResultCard(payload, outBuffer) {
 
   const res = payload.result;
   const insp = res.inspection;
+  const visuals = payload.visuals || {};
+  const plates = visuals.plates || [];
+  const filaments = visuals.filaments || [];
   const changes = res.changes || [];
   const warnings = res.warnings || [];
   const issues = res.issues || [];
@@ -297,8 +324,49 @@ function renderResultCard(payload, outBuffer) {
     actions.append(copyBtn);
   }
 
-  header.append(titleGroup, actions);
+  if (plates.length > 0) {
+    const identity = el("div", "result-identity");
+    const firstPlate = plates[0];
+    const thumbBtn = el("button", "plate-thumb-btn");
+    thumbBtn.type = "button";
+    thumbBtn.title = `Inspect ${firstPlate.label} preview`;
+    thumbBtn.setAttribute("aria-label", `Inspect ${firstPlate.label} preview for ${displayName}`);
+    const thumbImg = document.createElement("img");
+    thumbImg.src = firstPlate.data_url;
+    thumbImg.alt = `${firstPlate.label} preview`;
+    thumbBtn.append(thumbImg);
+    if (plates.length > 1) {
+      thumbBtn.append(el("span", "plate-thumb-count", `${plates.length}p`));
+    }
+    thumbBtn.addEventListener("click", () =>
+      openPreviewModal(`${firstPlate.label} · ${displayName}`, firstPlate.data_url)
+    );
+    identity.append(thumbBtn, titleGroup);
+    header.append(identity, actions);
+  } else {
+    header.append(titleGroup, actions);
+  }
   card.append(header);
+
+  // Multi-plate thumbnail strip when the project contains 2+ plates
+  if (plates.length > 1) {
+    const platesStrip = el("div", "plates-strip");
+    platesStrip.append(el("span", "plates-strip-label", "Plates"));
+    for (const plate of plates) {
+      const miniBtn = el("button", "plate-mini-btn");
+      miniBtn.type = "button";
+      miniBtn.title = `Inspect ${plate.label}`;
+      const miniImg = document.createElement("img");
+      miniImg.src = plate.data_url;
+      miniImg.alt = `${plate.label} preview`;
+      miniBtn.append(miniImg, el("span", "", plate.label));
+      miniBtn.addEventListener("click", () =>
+        openPreviewModal(`${plate.label} · ${displayName}`, plate.data_url)
+      );
+      platesStrip.append(miniBtn);
+    }
+    card.append(platesStrip);
+  }
 
   // Inspection strip
   const specStrip = el("div", "spec-strip");
@@ -326,6 +394,31 @@ function renderResultCard(payload, outBuffer) {
     specStrip.append(item);
   }
   card.append(specStrip);
+
+  // AMS Filament Color Swatches
+  if (filaments.length > 0) {
+    const amsStrip = el("div", "ams-strip");
+    amsStrip.append(el("span", "ams-strip-label", "AMS Slots"));
+    for (const f of filaments) {
+      const chip = el("span", `ams-swatch${f.used ? "" : " ams-swatch--unused"}`);
+      const tipParts = [`Slot #${f.slot}: ${f.type}`];
+      if (f.color) tipParts.push(f.color);
+      if (f.profile) tipParts.push(f.profile);
+      tipParts.push(f.used ? "used in print" : "unused slot");
+      chip.title = tipParts.join(" · ");
+
+      const dot = el("span", f.color ? "ams-dot" : "ams-dot ams-dot--unknown");
+      if (f.color) {
+        dot.style.backgroundColor = f.color;
+      }
+      chip.append(dot, el("span", "ams-slot", `#${f.slot}`), el("span", "ams-mat", f.type));
+      if (f.color) {
+        chip.append(el("span", "ams-hex", f.color));
+      }
+      amsStrip.append(chip);
+    }
+    card.append(amsStrip);
+  }
 
   // Warnings
   if (warnings.length > 0) {

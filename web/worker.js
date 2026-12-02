@@ -8,16 +8,121 @@ const PYODIDE_MJS_URL = `${PYODIDE_INDEX_URL}pyodide.mjs`;
 const PACKAGE_FILES = ["__init__.py", "geometry.py", "optimizer.py", "report.py"];
 
 const BRIDGE_PYTHON = `
+import base64
 import io
 import json
 import os
+import re
 import shutil
+import struct
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
-from bambu3mf_optimizer.optimizer import NotBambuProject, OptimizerError, process_file
+from bambu3mf_optimizer.optimizer import PROJECT_SETTINGS, NotBambuProject, OptimizerError, process_file
 from bambu3mf_optimizer.report import to_dict, to_markdown
+
+_HEX_RE = re.compile(r"^#?[0-9a-fA-F]{3,8}$")
+_PLATE_RE = re.compile(r"^metadata/plate_([0-9]+)[.]png$", re.IGNORECASE)
+_PLATE_SMALL_RE = re.compile(r"^metadata/plate_([0-9]+)_small[.]png$", re.IGNORECASE)
+_MAX_PLATES = 8
+_MAX_THUMB_BYTES = 2 * 1024 * 1024
+
+
+def _normalize_hex(raw) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not _HEX_RE.match(text):
+        return None
+    h = text.lstrip("#").upper()
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    elif len(h) == 8:
+        h = h[:6]
+    elif len(h) != 6:
+        return None
+    return "#" + h
+
+
+def _as_list(val) -> list:
+    if val is None:
+        return []
+    return list(val) if isinstance(val, list) else [val]
+
+
+def _extract_visuals(src_path: Path, used_filaments: list[int]) -> dict:
+    """Read-only extraction of plate PNG previews and AMS filament color metadata."""
+    plates: list[dict] = []
+    filaments: list[dict] = []
+    used_set = set(used_filaments or [])
+
+    try:
+        with zipfile.ZipFile(src_path) as zf:
+            names = zf.namelist()
+            if PROJECT_SETTINGS in names:
+                cfg = json.loads(zf.read(PROJECT_SETTINGS).decode("utf-8-sig"))
+                types = [str(t) for t in _as_list(cfg.get("filament_type"))]
+                colors = _as_list(cfg.get("filament_colour"))
+                profiles = [str(p) for p in _as_list(cfg.get("filament_settings_id"))]
+                count = max(len(types), len(colors))
+                for idx in range(count):
+                    slot = idx + 1
+                    filaments.append({
+                        "slot": slot,
+                        "type": types[idx] if idx < len(types) else "Unknown",
+                        "color": _normalize_hex(colors[idx]) if idx < len(colors) else None,
+                        "profile": profiles[idx] if idx < len(profiles) else None,
+                        "used": slot in used_set,
+                    })
+
+            primary: list[tuple[int, str]] = []
+            small: list[tuple[int, str]] = []
+            fallback: list[str] = []
+            for name in names:
+                m = _PLATE_RE.match(name)
+                if m:
+                    primary.append((int(m.group(1)), name))
+                    continue
+                ms = _PLATE_SMALL_RE.match(name)
+                if ms:
+                    small.append((int(ms.group(1)), name))
+                    continue
+                low = name.lower()
+                if low in (
+                    "auxiliaries/.thumbnails/thumbnail_300x300.png",
+                    "metadata/thumbnail.png",
+                    "metadata/plate_1_no_light.png",
+                ):
+                    fallback.append(name)
+
+            chosen: list[tuple[str, str]] = []
+            if primary:
+                for num, name in sorted(primary)[:_MAX_PLATES]:
+                    chosen.append((f"Plate {num}", name))
+            elif small:
+                for num, name in sorted(small)[:_MAX_PLATES]:
+                    chosen.append((f"Plate {num}", name))
+            elif fallback:
+                chosen.append(("Preview", fallback[0]))
+
+            for label, entry in chosen:
+                info = zf.getinfo(entry)
+                if info.file_size <= 0 or info.file_size > _MAX_THUMB_BYTES:
+                    continue
+                raw_png = zf.read(entry)
+                if not raw_png.startswith(bytes([137, 80, 78, 71])):
+                    continue
+                b64 = base64.b64encode(raw_png).decode("ascii")
+                plates.append({
+                    "label": label,
+                    "data_url": f"data:image/png;base64,{b64}",
+                })
+    except Exception:
+        pass
+
+    return {"plates": plates, "filaments": filaments}
 
 
 def optimize_bytes(filename: str, data, preserve_manual: bool, dry_run: bool, analyze_geometry: bool):
@@ -69,6 +174,7 @@ def optimize_bytes(filename: str, data, preserve_manual: bool, dry_run: bool, an
             out_bytes = result.output.read_bytes()
             out_name = result.output.name
 
+        visuals = _extract_visuals(src, result.inspection.used_filaments)
         payload = to_dict(result)
         payload["source"] = safe_name
         payload["output"] = out_name
@@ -80,6 +186,7 @@ def optimize_bytes(filename: str, data, preserve_manual: bool, dry_run: bool, an
                 "input_size": len(raw),
                 "output_size": len(out_bytes) if out_bytes is not None else None,
                 "markdown": to_markdown(result, verbose=False),
+                "visuals": visuals,
                 "result": payload,
             }),
             out_bytes,
@@ -88,12 +195,91 @@ def optimize_bytes(filename: str, data, preserve_manual: bool, dry_run: bool, an
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _make_sample_plate_png(size: int = 240) -> bytes:
+    """Render a clean isometric build plate + tower preview PNG using stdlib only."""
+    w = h = size
+    bg = (244, 241, 234)
+    plate_top = (218, 222, 226)
+    plate_edge = (182, 188, 194)
+    plate_grid = (202, 207, 212)
+    tower_left = (0, 146, 56)
+    tower_right = (0, 174, 66)
+    tower_top = (62, 206, 114)
+    shadow = (196, 201, 206)
+
+    cx = w // 2
+    py_center = int(h * 0.68)
+    rx = int(w * 0.37)
+    ry = int(h * 0.17)
+
+    tw = int(w * 0.11)
+    td = int(h * 0.055)
+    th = int(h * 0.42)
+    base_y = py_center + int(ry * 0.12)
+    top_y = base_y - th
+
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            r, g, b = bg
+            dx = x - cx
+            dy = y - py_center
+            # Build plate isometric diamond
+            u = abs(dx) / rx + abs(dy) / ry
+            if u <= 1.0:
+                r, g, b = plate_top
+                # Subtle textured PEI grid lines
+                gx = (dx / rx + dy / ry) * 4.0
+                gy = (dx / rx - dy / ry) * 4.0
+                if abs(gx - round(gx)) < 0.04 or abs(gy - round(gy)) < 0.04:
+                    r, g, b = plate_grid
+                # Soft ground shadow under tower
+                if -tw * 1.4 <= dx <= tw * 2.1 and -td * 1.0 <= (y - base_y) <= td * 1.6:
+                    sd = abs((dx - tw * 0.35) / (tw * 1.65)) + abs((y - base_y - td * 0.2) / (td * 1.3))
+                    if sd <= 1.0:
+                        r, g, b = shadow
+            elif u <= 1.07 and dy > 0 and abs(dx) < rx:
+                r, g, b = plate_edge
+
+            # Isometric rectangular tower
+            # Top diamond centered at (cx, top_y - td)
+            tdx = x - cx
+            tdy = y - (top_y - td)
+            if abs(tdx) / tw + abs(tdy) / td <= 1.0:
+                r, g, b = tower_top
+            elif -tw <= tdx <= 0:
+                y_top = top_y - td * (1.0 + tdx / tw)
+                y_bot = base_y - td * (1.0 + tdx / tw) + td
+                if y_top <= y <= y_bot:
+                    r, g, b = tower_left
+            elif 0 < tdx <= tw:
+                y_top = top_y - td * (1.0 - tdx / tw)
+                y_bot = base_y - td * (1.0 - tdx / tw) + td
+                if y_top <= y <= y_bot:
+                    r, g, b = tower_right
+
+            row.extend((r, g, b))
+        rows.append(bytes(row))
+
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"".join(rows), level=6)
+    png_sig = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    return png_sig + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
 def make_sample_3mf() -> bytes:
     """Create a realistic Bambu Studio A1 .3mf sample to demonstrate optimization."""
     project_settings = {
         "printer_model": "Bambu Lab A1",
         "printer_settings_id": "Bambu Lab A1 0.4 nozzle",
         "filament_type": ["PLA", "PLA"],
+        "filament_colour": ["#00AE42", "#F4EFE6"],
+        "filament_settings_id": ["Bambu PLA Basic @BBL A1", "Bambu PLA Matte @BBL A1"],
         "layer_height": "0.2",
         "enable_support": "1",
         "support_type": "normal(auto)",
@@ -179,6 +365,7 @@ def make_sample_3mf() -> bytes:
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
   <Default Extension="config" ContentType="text/plain"/>
+  <Default Extension="png" ContentType="image/png"/>
 </Types>
 """
 
@@ -187,6 +374,7 @@ def make_sample_3mf() -> bytes:
         zf.writestr("[Content_Types].xml", content_types)
         zf.writestr("3D/3dmodel.model", model_xml)
         zf.writestr("Metadata/model_settings.config", model_settings)
+        zf.writestr("Metadata/plate_1.png", _make_sample_plate_png())
         zf.writestr(
             "Metadata/project_settings.config",
             json.dumps(project_settings, indent=4),
