@@ -63,7 +63,7 @@ def test_worker_bridge_sample_and_optimize():
     assert any("tip-over" in w for w in payload["result"]["warnings"])
     assert "| Setting | Before | After | Reason |" in payload["markdown"]
 
-    # Plate preview thumbnail + AMS filament swatches
+    # Plate preview thumbnail + AMS filament swatches + parts geometry
     visuals = payload["visuals"]
     assert len(visuals["plates"]) == 1
     assert visuals["plates"][0]["label"] == "Plate 1"
@@ -73,6 +73,15 @@ def test_worker_bridge_sample_and_optimize():
     assert visuals["filaments"][0]["used"] is True
     assert visuals["filaments"][1]["color"] == "#F4EFE6"
     assert visuals["filaments"][1]["used"] is False
+    assert len(visuals["parts"]) == 2
+    by_name = {p["name"]: p for p in visuals["parts"]}
+    assert by_name["A1_Demo_Tower"]["height"] == 80.0
+    assert by_name["A1_Demo_Tower"]["plate"] == 1
+    assert by_name["A1_Demo_Tower"]["tip_over_risk"] is True
+    assert by_name["A1_Tower_Base"]["height"] == 22.0
+    assert by_name["A1_Tower_Base"]["size_x"] == 36.0
+    assert by_name["A1_Tower_Base"]["plate"] == 1
+    assert by_name["A1_Tower_Base"]["tip_over_risk"] is False
 
     with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
         assert zf.testzip() is None

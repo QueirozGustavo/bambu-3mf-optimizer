@@ -16,11 +16,20 @@ import re
 import shutil
 import struct
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
 
-from bambu3mf_optimizer.optimizer import PROJECT_SETTINGS, NotBambuProject, OptimizerError, process_file
+from bambu3mf_optimizer.optimizer import (
+    MODEL_SETTINGS,
+    PROJECT_SETTINGS,
+    TALL_MIN_HEIGHT_MM,
+    TALL_SLENDERNESS,
+    NotBambuProject,
+    OptimizerError,
+    process_file,
+)
 from bambu3mf_optimizer.report import to_dict, to_markdown
 
 _HEX_RE = re.compile(r"^#?[0-9a-fA-F]{3,8}$")
@@ -52,15 +61,45 @@ def _as_list(val) -> list:
     return list(val) if isinstance(val, list) else [val]
 
 
-def _extract_visuals(src_path: Path, used_filaments: list[int]) -> dict:
-    """Read-only extraction of plate PNG previews and AMS filament color metadata."""
+def _extract_plate_map(zf: zipfile.ZipFile, names: list[str]) -> dict[str, int]:
+    """Map object_id -> plate number from Metadata/model_settings.config."""
+    plate_map: dict[str, int] = {}
+    if MODEL_SETTINGS not in names:
+        return plate_map
+    try:
+        root = ET.fromstring(zf.read(MODEL_SETTINGS))
+    except Exception:
+        return plate_map
+    for plate in root.findall("plate"):
+        plater_id = None
+        for meta in plate.findall("metadata"):
+            if meta.get("key") == "plater_id":
+                try:
+                    plater_id = int(meta.get("value", ""))
+                except ValueError:
+                    plater_id = None
+                break
+        if plater_id is None:
+            continue
+        for inst in plate.findall("model_instance"):
+            for meta in inst.findall("metadata"):
+                if meta.get("key") == "object_id" and meta.get("value"):
+                    plate_map.setdefault(str(meta.get("value")), plater_id)
+    return plate_map
+
+
+def _extract_visuals(src_path: Path, used_filaments: list[int], raw_parts: list) -> dict:
+    """Read-only extraction of plate PNG previews, AMS colors, and part dimensions."""
     plates: list[dict] = []
     filaments: list[dict] = []
+    parts: list[dict] = []
     used_set = set(used_filaments or [])
+    plate_map: dict[str, int] = {}
 
     try:
         with zipfile.ZipFile(src_path) as zf:
             names = zf.namelist()
+            plate_map = _extract_plate_map(zf, names)
             if PROJECT_SETTINGS in names:
                 cfg = json.loads(zf.read(PROJECT_SETTINGS).decode("utf-8-sig"))
                 types = [str(t) for t in _as_list(cfg.get("filament_type"))]
@@ -122,7 +161,22 @@ def _extract_visuals(src_path: Path, used_filaments: list[int]) -> dict:
     except Exception:
         pass
 
-    return {"plates": plates, "filaments": filaments}
+    for part in raw_parts or []:
+        parts.append({
+            "object_id": str(part.object_id),
+            "name": str(part.name),
+            "plate": plate_map.get(str(part.object_id)),
+            "size_x": round(float(part.size_x), 2),
+            "size_y": round(float(part.size_y), 2),
+            "height": round(float(part.height), 2),
+            "contact_area": round(float(part.contact_area), 1),
+            "slenderness": round(float(part.slenderness), 2),
+            "tip_over_risk": bool(
+                part.height >= TALL_MIN_HEIGHT_MM and part.slenderness >= TALL_SLENDERNESS
+            ),
+        })
+
+    return {"plates": plates, "filaments": filaments, "parts": parts}
 
 
 def optimize_bytes(filename: str, data, preserve_manual: bool, dry_run: bool, analyze_geometry: bool):
@@ -174,7 +228,7 @@ def optimize_bytes(filename: str, data, preserve_manual: bool, dry_run: bool, an
             out_bytes = result.output.read_bytes()
             out_name = result.output.name
 
-        visuals = _extract_visuals(src, result.inspection.used_filaments)
+        visuals = _extract_visuals(src, result.inspection.used_filaments, result.parts)
         payload = to_dict(result)
         payload["source"] = safe_name
         payload["output"] = out_name
@@ -318,10 +372,23 @@ def make_sample_3mf() -> bytes:
     <metadata key="name" value="A1_Demo_Tower"/>
     <metadata key="extruder" value="1"/>
   </object>
+  <object id="2">
+    <metadata key="name" value="A1_Tower_Base"/>
+    <metadata key="extruder" value="1"/>
+  </object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance>
+      <metadata key="object_id" value="1"/>
+    </model_instance>
+    <model_instance>
+      <metadata key="object_id" value="2"/>
+    </model_instance>
+  </plate>
 </config>
 """
 
-    # 10x10x80 mm rectangular tower (tall & slender for bed-slinger warning demo)
+    # Two parts on Plate 1: 10x10x80 mm tower (tip-over demo) + 36x36x22 mm base
     model_xml = """<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
   <resources>
@@ -353,9 +420,38 @@ def make_sample_3mf() -> bytes:
         </triangles>
       </mesh>
     </object>
+    <object id="2" type="model" name="A1_Tower_Base">
+      <mesh>
+        <vertices>
+          <vertex x="30" y="0" z="0"/>
+          <vertex x="66" y="0" z="0"/>
+          <vertex x="66" y="36" z="0"/>
+          <vertex x="30" y="36" z="0"/>
+          <vertex x="30" y="0" z="22"/>
+          <vertex x="66" y="0" z="22"/>
+          <vertex x="66" y="36" z="22"/>
+          <vertex x="30" y="36" z="22"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/>
+          <triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/>
+          <triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/>
+          <triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="1" v2="2" v3="6"/>
+          <triangle v1="1" v2="6" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/>
+          <triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="3" v2="0" v3="4"/>
+          <triangle v1="3" v2="4" v3="7"/>
+        </triangles>
+      </mesh>
+    </object>
   </resources>
   <build>
     <item objectid="1"/>
+    <item objectid="2"/>
   </build>
 </model>
 """

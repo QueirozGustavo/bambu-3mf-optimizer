@@ -92,6 +92,7 @@ class Result:
     changes: list[Change] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     dry_run: bool = False
+    parts: list[geometry.PartFootprint] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -556,7 +557,7 @@ def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run
     warnings = build_warnings(cfg, insp, model, geo, names)
 
     result = Result(source=source, output=None, inspection=insp, issues=issues, changes=changes,
-                    warnings=warnings, dry_run=dry_run)
+                    warnings=warnings, dry_run=dry_run, parts=list(geo.parts) if geo else [])
     if dry_run:
         return result
 
