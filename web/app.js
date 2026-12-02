@@ -420,6 +420,12 @@ function renderResultCard(payload, outBuffer) {
     card.append(amsStrip);
   }
 
+  // Parts & Height Calculator
+  const parts = visuals.parts || [];
+  if (parts.length > 0) {
+    card.append(buildPartsCalculator(parts));
+  }
+
   // Warnings
   if (warnings.length > 0) {
     const warnBlock = el("div", "callout-block callout-block--warn");
@@ -480,6 +486,224 @@ function renderResultCard(payload, outBuffer) {
   }
 
   resultsList.prepend(card);
+}
+
+function buildPartsCalculator(parts) {
+  const details = el("details", "parts-panel");
+  if (parts.length > 1) {
+    details.open = true;
+  }
+
+  const maxPrintZ = Math.max(...parts.map((p) => Number(p.height) || 0));
+
+  const summary = el("summary", "parts-summary");
+  const summaryLeft = el("span", "parts-summary-left");
+  summaryLeft.append(
+    el("span", "", "Parts & Height Calculator"),
+    el("span", "parts-count-badge", parts.length === 1 ? "1 part" : `${parts.length} parts`)
+  );
+
+  const summaryRight = el("span", "parts-summary-right");
+  const maxPrintEl = el("span", "", `Max print Z: ${maxPrintZ.toFixed(1)} mm`);
+  const summaryStackedEl = el("span", "parts-summary-highlight");
+  const toggleGlyph = el("span", "parts-summary-toggle", details.open ? "−" : "+");
+  summaryRight.append(maxPrintEl, summaryStackedEl, toggleGlyph);
+  summary.append(summaryLeft, summaryRight);
+  details.append(summary);
+
+  details.addEventListener("toggle", () => {
+    toggleGlyph.textContent = details.open ? "−" : "+";
+  });
+
+  // Per-row state
+  const state = parts.map((p) => ({
+    part: p,
+    checked: true,
+    axis: "z",
+  }));
+
+  // Controls row
+  const controls = el("div", "parts-controls");
+  const controlsLeft = el("div", "parts-controls-left");
+  const btnAll = el("button", "parts-mini-link", "Select all");
+  btnAll.type = "button";
+  const btnNone = el("button", "parts-mini-link", "None");
+  btnNone.type = "button";
+  const hint = el(
+    "span",
+    "parts-hint",
+    "Check parts that stack vertically; switch axis if a part prints flat."
+  );
+  controlsLeft.append(btnAll, btnNone, hint);
+
+  const overlapLabel = el("label", "overlap-control");
+  overlapLabel.append(el("span", "", "Joint overlap (mm):"));
+  const overlapInput = document.createElement("input");
+  overlapInput.type = "number";
+  overlapInput.className = "overlap-input";
+  overlapInput.min = "0";
+  overlapInput.max = "50";
+  overlapInput.step = "0.5";
+  overlapInput.value = "0";
+  overlapInput.setAttribute("aria-label", "Overlap per joint in millimeters");
+  overlapLabel.append(overlapInput);
+
+  controls.append(controlsLeft, overlapLabel);
+  details.append(controls);
+
+  // Table
+  const tableWrap = el("div", "parts-table-wrap");
+  const table = el("table", "parts-table");
+  const thead = document.createElement("thead");
+  const hrow = document.createElement("tr");
+  for (const h of ["", "Part", "Size (X × Y × Z)", "Height axis", "Bed contact"]) {
+    hrow.append(el("th", "", h));
+  }
+  thead.append(hrow);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  const rowRefs = [];
+
+  const axisDim = (part, axis) => {
+    if (axis === "x") return Number(part.size_x) || 0;
+    if (axis === "y") return Number(part.size_y) || 0;
+    return Number(part.height) || 0;
+  };
+
+  for (const entry of state) {
+    const p = entry.part;
+    const tr = document.createElement("tr");
+
+    const tdCheck = document.createElement("td");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "part-check";
+    cb.checked = entry.checked;
+    cb.setAttribute("aria-label", `Include ${p.name} in combined height`);
+    tdCheck.append(cb);
+
+    const tdName = document.createElement("td");
+    const nameWrap = el("div", "part-name-cell");
+    nameWrap.append(el("span", "part-name-text", p.name));
+    if (p.plate != null) {
+      nameWrap.append(el("span", "part-tag", `Plate ${p.plate}`));
+    }
+    if (p.tip_over_risk) {
+      const warnTag = el("span", "part-tag part-tag--warn", "Tall");
+      warnTag.title = `Slenderness ${p.slenderness} — consider outer brim`;
+      nameWrap.append(warnTag);
+    }
+    tdName.append(nameWrap);
+
+    const tdDims = el(
+      "td",
+      "part-dims",
+      `${p.size_x.toFixed(1)} × ${p.size_y.toFixed(1)} × ${p.height.toFixed(1)} mm`
+    );
+
+    const tdAxis = document.createElement("td");
+    const select = document.createElement("select");
+    select.className = "axis-select";
+    select.setAttribute("aria-label", `Height axis for ${p.name}`);
+    const axisOpts = [
+      ["z", `Z · ${p.height.toFixed(1)} mm`],
+      ["x", `X · ${p.size_x.toFixed(1)} mm`],
+      ["y", `Y · ${p.size_y.toFixed(1)} mm`],
+    ];
+    for (const [val, label] of axisOpts) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      select.append(opt);
+    }
+    tdAxis.append(select);
+
+    const tdContact = el("td", "part-dims", `${Math.round(p.contact_area)} mm²`);
+
+    tr.append(tdCheck, tdName, tdDims, tdAxis, tdContact);
+    tbody.append(tr);
+    rowRefs.push({ entry, tr, cb, select });
+
+    cb.addEventListener("change", () => {
+      entry.checked = cb.checked;
+      tr.classList.toggle("is-unchecked", !entry.checked);
+      recalc();
+    });
+    select.addEventListener("change", () => {
+      entry.axis = select.value;
+      recalc();
+    });
+  }
+
+  table.append(tbody);
+  tableWrap.append(table);
+  details.append(tableWrap);
+
+  // Total Bar
+  const totalBar = el("div", "parts-total-bar");
+  const totalMeta = el("div", "parts-total-meta");
+  const totalValue = el("div", "parts-total-value");
+  const totalMmEl = el("span", "parts-total-mm");
+  const totalAltEl = el("span", "parts-total-alt");
+  totalValue.append(totalMmEl, totalAltEl);
+  totalBar.append(totalMeta, totalValue);
+  details.append(totalBar);
+
+  function recalc() {
+    const selected = state.filter((s) => s.checked);
+    const rawSum = selected.reduce((acc, s) => acc + axisDim(s.part, s.axis), 0);
+    const overlap = Math.max(0, Number.parseFloat(overlapInput.value) || 0);
+    const joints = Math.max(0, selected.length - 1);
+    const totalOverlap = joints * overlap;
+    const netMm = Math.max(0, rawSum - totalOverlap);
+    const cm = netMm / 10;
+    const inches = netMm / 25.4;
+
+    if (selected.length === 0) {
+      totalMeta.textContent = "No parts selected";
+      totalMmEl.textContent = "0.0 mm";
+      totalAltEl.textContent = "";
+      summaryStackedEl.textContent = "Stacked: 0.0 mm";
+      return;
+    }
+
+    const countText =
+      selected.length === 1
+        ? "1 part selected"
+        : `${selected.length} of ${state.length} parts stacked`;
+    totalMeta.textContent =
+      totalOverlap > 0
+        ? `${countText} (${rawSum.toFixed(1)} − ${totalOverlap.toFixed(1)} mm overlap)`
+        : countText;
+    totalMmEl.textContent = `${netMm.toFixed(1)} mm`;
+    totalAltEl.textContent = `· ${cm.toFixed(1)} cm · ${inches.toFixed(2)} in`;
+    summaryStackedEl.textContent =
+      parts.length > 1 ? `Stacked: ${netMm.toFixed(1)} mm (${cm.toFixed(1)} cm)` : "";
+  }
+
+  btnAll.addEventListener("click", () => {
+    for (const r of rowRefs) {
+      r.entry.checked = true;
+      r.cb.checked = true;
+      r.tr.classList.remove("is-unchecked");
+    }
+    recalc();
+  });
+
+  btnNone.addEventListener("click", () => {
+    for (const r of rowRefs) {
+      r.entry.checked = false;
+      r.cb.checked = false;
+      r.tr.classList.add("is-unchecked");
+    }
+    recalc();
+  });
+
+  overlapInput.addEventListener("input", recalc);
+
+  recalc();
+  return details;
 }
 
 // ==========================================================================
