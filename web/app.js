@@ -26,6 +26,24 @@ const previewDialogTitle = document.getElementById("preview-dialog-title");
 const previewDialogImg = document.getElementById("preview-dialog-img");
 const previewDialogClose = document.getElementById("preview-dialog-close");
 
+const paintPanel = document.getElementById("paint-panel");
+const imageInput = document.getElementById("image-input");
+const paintEmpty = document.getElementById("paint-empty");
+const paintActive = document.getElementById("paint-active");
+const paintPreviewImg = document.getElementById("paint-preview-img");
+const paintFilenameEl = document.getElementById("paint-filename");
+const btnAttachImage = document.getElementById("btn-attach-image");
+const btnChangeImage = document.getElementById("btn-change-image");
+const btnRemoveImage = document.getElementById("btn-remove-image");
+const btnRerunPaint = document.getElementById("btn-rerun-paint");
+const paintColorCount = document.getElementById("paint-color-count");
+const paintProjection = document.getElementById("paint-projection");
+const paintMirror = document.getElementById("paint-mirror");
+const paintOnlyUncolored = document.getElementById("paint-only-uncolored");
+const paintAutocrop = document.getElementById("paint-autocrop");
+const paintPaletteList = document.getElementById("paint-palette-list");
+const btnResetPalette = document.getElementById("btn-reset-palette");
+
 function openPreviewModal(title, dataUrl) {
   if (!previewDialog) return;
   previewDialogTitle.textContent = title;
@@ -50,6 +68,301 @@ let jobCounter = 0;
 let isBusy = false;
 const pendingJobs = new Map();
 const downloadables = []; // { filename, url }
+const loadedInputs = []; // { filename, bytes: Uint8Array } or { sample: true }
+
+// Reference image painting state
+const paintState = {
+  image: null, // HTMLImageElement
+  objectUrl: null,
+  filename: "",
+  rgba: null, // Uint8ClampedArray of cropped/scaled canvas
+  width: 0,
+  height: 0,
+  autoPalette: [], // ["#RRGGBB", ...]
+  palette: [], // editable copy ["#RRGGBB", ...]
+};
+
+function rgbToHex(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    "#" +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((n) => n.toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase()
+  );
+}
+
+function hexToRgb(hex) {
+  const clean = String(hex || "").replace(/^#/, "");
+  if (clean.length !== 6) return [128, 128, 128];
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function colorDistSq(r1, g1, b1, r2, g2, b2) {
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+}
+
+function extractCanvasPixels(img, autocrop) {
+  const maxDim = 160;
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+  const w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+  const h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  const full = ctx.getImageData(0, 0, w, h).data;
+
+  if (!autocrop || w < 8 || h < 8) {
+    return { rgba: full, width: w, height: h };
+  }
+
+  // Detect transparent margins first; if opaque, trim uniform corner background
+  let hasAlpha = false;
+  for (let i = 3; i < full.length; i += 4) {
+    if (full[i] < 128) {
+      hasAlpha = true;
+      break;
+    }
+  }
+
+  const cornerIdx = [0, (w - 1) * 4, (h - 1) * w * 4, (h * w - 1) * 4];
+  const bgR = cornerIdx.reduce((s, idx) => s + full[idx], 0) / 4;
+  const bgG = cornerIdx.reduce((s, idx) => s + full[idx + 1], 0) / 4;
+  const bgB = cornerIdx.reduce((s, idx) => s + full[idx + 2], 0) / 4;
+  const cornersUniform = cornerIdx.every(
+    (idx) => colorDistSq(full[idx], full[idx + 1], full[idx + 2], bgR, bgG, bgB) < 2800
+  );
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const isBg = hasAlpha
+        ? full[idx + 3] < 128
+        : cornersUniform && colorDistSq(full[idx], full[idx + 1], full[idx + 2], bgR, bgG, bgB) < 3200;
+      if (!isBg) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX <= minX || maxY <= minY) {
+    return { rgba: full, width: w, height: h };
+  }
+  const cw = maxX - minX + 1;
+  const ch = maxY - minY + 1;
+  if (cw < 4 || ch < 4) {
+    return { rgba: full, width: w, height: h };
+  }
+  const cropped = ctx.getImageData(minX, minY, cw, ch).data;
+  return { rgba: cropped, width: cw, height: ch };
+}
+
+function quantizePalette(rgba, k) {
+  const samples = [];
+  const totalPixels = rgba.length / 4;
+  const stride = Math.max(1, Math.floor(totalPixels / 3000));
+  for (let p = 0; p < totalPixels; p += stride) {
+    const idx = p * 4;
+    if (rgba[idx + 3] < 128) continue;
+    samples.push([rgba[idx], rgba[idx + 1], rgba[idx + 2]]);
+  }
+  if (samples.length === 0) {
+    return ["#FFFFFF", "#222222"].slice(0, k);
+  }
+
+  // Deterministic k-means++ style farthest-point initialization
+  const centroids = [samples[Math.floor(samples.length / 2)].slice()];
+  while (centroids.length < k && centroids.length < samples.length) {
+    let bestIdx = 0;
+    let bestDist = -1;
+    for (let i = 0; i < samples.length; i++) {
+      const [r, g, b] = samples[i];
+      let minD = Infinity;
+      for (const c of centroids) {
+        const d = colorDistSq(r, g, b, c[0], c[1], c[2]);
+        if (d < minD) minD = d;
+      }
+      if (minD > bestDist) {
+        bestDist = minD;
+        bestIdx = i;
+      }
+    }
+    centroids.push(samples[bestIdx].slice());
+  }
+
+  const counts = new Array(centroids.length).fill(0);
+  for (let iter = 0; iter < 10; iter++) {
+    const sums = centroids.map(() => [0, 0, 0]);
+    counts.fill(0);
+    for (const [r, g, b] of samples) {
+      let best = 0;
+      let bestD = Infinity;
+      for (let c = 0; c < centroids.length; c++) {
+        const d = colorDistSq(r, g, b, centroids[c][0], centroids[c][1], centroids[c][2]);
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      }
+      sums[best][0] += r;
+      sums[best][1] += g;
+      sums[best][2] += b;
+      counts[best] += 1;
+    }
+    for (let c = 0; c < centroids.length; c++) {
+      if (counts[c] > 0) {
+        centroids[c][0] = sums[c][0] / counts[c];
+        centroids[c][1] = sums[c][1] / counts[c];
+        centroids[c][2] = sums[c][2] / counts[c];
+      }
+    }
+  }
+
+  // Sort by dominant area descending so Slot #1 is the primary body color
+  const ranked = centroids.map((rgb, i) => ({ rgb, count: counts[i] }));
+  ranked.sort((a, b) => b.count - a.count);
+  return ranked.map((entry) => rgbToHex(entry.rgb[0], entry.rgb[1], entry.rgb[2]));
+}
+
+function renderPaintPalette() {
+  paintPaletteList.replaceChildren();
+  paintState.palette.forEach((hex, idx) => {
+    const chip = el("label", "palette-chip");
+    chip.title = `AMS Slot #${idx + 1} — click to customize color`;
+    const picker = document.createElement("input");
+    picker.type = "color";
+    picker.className = "palette-color-input";
+    picker.value = hex.toLowerCase();
+    picker.setAttribute("aria-label", `AMS Slot ${idx + 1} color`);
+    const slotText = el("span", "ams-slot", `#${idx + 1}`);
+    const hexText = el("span", "", hex);
+    picker.addEventListener("input", () => {
+      const next = picker.value.toUpperCase();
+      paintState.palette[idx] = next;
+      hexText.textContent = next;
+    });
+    chip.append(picker, slotText, hexText);
+    paintPaletteList.append(chip);
+  });
+}
+
+function recomputeImagePalette(preserveCustom = false) {
+  if (!paintState.image) return;
+  const { rgba, width, height } = extractCanvasPixels(paintState.image, paintAutocrop.checked);
+  paintState.rgba = rgba;
+  paintState.width = width;
+  paintState.height = height;
+  const k = Number.parseInt(paintColorCount.value, 10) || 4;
+  paintState.autoPalette = quantizePalette(rgba, k);
+  if (!preserveCustom || paintState.palette.length !== paintState.autoPalette.length) {
+    paintState.palette = [...paintState.autoPalette];
+  }
+  renderPaintPalette();
+}
+
+function buildPaintPayload() {
+  if (!paintState.image || !paintState.rgba || paintState.palette.length === 0) {
+    return null;
+  }
+  const { rgba, width, height, palette } = paintState;
+  const palRgb = palette.map(hexToRgb);
+  const grid = new Uint8Array(width * height);
+  for (let p = 0; p < width * height; p++) {
+    const idx = p * 4;
+    if (rgba[idx + 3] < 128) {
+      grid[p] = 255;
+      continue;
+    }
+    const r = rgba[idx];
+    const g = rgba[idx + 1];
+    const b = rgba[idx + 2];
+    let best = 0;
+    let bestD = Infinity;
+    for (let c = 0; c < palRgb.length; c++) {
+      const d = colorDistSq(r, g, b, palRgb[c][0], palRgb[c][1], palRgb[c][2]);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    grid[p] = best;
+  }
+  return {
+    config: {
+      palette: [...palette],
+      width,
+      height,
+      projection: paintProjection.value || "front",
+      mirror: paintMirror.checked,
+      only_if_uncolored: paintOnlyUncolored.checked,
+    },
+    gridBuffer: grid.buffer,
+  };
+}
+
+function attachReferenceImage(file) {
+  if (!file) return Promise.resolve();
+  return new Promise((resolve) => {
+    if (paintState.objectUrl) {
+      URL.revokeObjectURL(paintState.objectUrl);
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      paintState.image = img;
+      paintState.objectUrl = url;
+      paintState.filename = file.name;
+      paintPreviewImg.src = url;
+      paintFilenameEl.textContent = file.name;
+      paintEmpty.hidden = true;
+      paintActive.hidden = false;
+      recomputeImagePalette(false);
+      updateButtons();
+      resolve();
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      renderStandaloneError("Image error", `Could not decode image file: ${file.name}`);
+      resolve();
+    };
+    img.src = url;
+  });
+}
+
+function removeReferenceImage() {
+  if (paintState.objectUrl) {
+    URL.revokeObjectURL(paintState.objectUrl);
+  }
+  paintState.image = null;
+  paintState.objectUrl = null;
+  paintState.filename = "";
+  paintState.rgba = null;
+  paintState.width = 0;
+  paintState.height = 0;
+  paintState.autoPalette = [];
+  paintState.palette = [];
+  paintPaletteList.replaceChildren();
+  paintActive.hidden = true;
+  paintEmpty.hidden = false;
+  updateButtons();
+}
 
 function getWorker() {
   if (worker) return worker;
@@ -115,6 +428,10 @@ function currentOptions() {
 function updateButtons() {
   btnBrowse.disabled = isBusy;
   btnSample.disabled = isBusy;
+  if (btnRerunPaint) {
+    btnRerunPaint.disabled = isBusy;
+    btnRerunPaint.hidden = !(paintState.image && loadedInputs.length > 0);
+  }
   btnDownloadAll.hidden = downloadables.length < 2;
   const count = resultsList.children.length;
   resultsSection.hidden = count === 0;
@@ -131,8 +448,19 @@ function sendJob(message, transfer = []) {
 }
 
 async function processFiles(fileList) {
-  const files = Array.from(fileList || []);
-  if (files.length === 0 || isBusy) return;
+  const incoming = Array.from(fileList || []);
+  if (incoming.length === 0 || isBusy) return;
+
+  // Support dropping an image + .3mf files together
+  const imageFile = incoming.find(
+    (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name)
+  );
+  const modelFiles = incoming.filter((f) => f !== imageFile && /\.3mf$/i.test(f.name));
+  if (imageFile) {
+    await attachReferenceImage(imageFile);
+  }
+  const files = modelFiles.length > 0 ? modelFiles : imageFile ? [] : incoming;
+  if (files.length === 0) return;
 
   isBusy = true;
   updateButtons();
@@ -142,10 +470,20 @@ async function processFiles(fileList) {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       showProgress(true, `Optimizing ${file.name} (${i + 1} of ${files.length})…`);
-      const buffer = await file.arrayBuffer();
+      const origBuf = await file.arrayBuffer();
+      const storedBytes = new Uint8Array(origBuf);
+      loadedInputs.push({ filename: file.name, bytes: storedBytes });
+
+      const sendCopy = storedBytes.slice().buffer;
+      const paint = buildPaintPayload();
+      const transfer = [sendCopy];
+      if (paint && paint.gridBuffer) {
+        transfer.push(paint.gridBuffer);
+      }
+
       const { payload, buffer: outBuffer } = await sendJob(
-        { type: "optimize", filename: file.name, buffer, options },
-        [buffer]
+        { type: "optimize", filename: file.name, buffer: sendCopy, options, paint },
+        transfer
       );
       renderResultCard(payload, outBuffer);
       updateButtons();
@@ -159,16 +497,67 @@ async function processFiles(fileList) {
   }
 }
 
+async function rerunLoadedWithPaint() {
+  if (isBusy || loadedInputs.length === 0) return;
+  const snapshot = [...loadedInputs];
+  clearResults(false);
+  isBusy = true;
+  updateButtons();
+  const options = currentOptions();
+
+  try {
+    for (let i = 0; i < snapshot.length; i++) {
+      const item = snapshot[i];
+      const paint = buildPaintPayload();
+      const transfer = [];
+      if (paint && paint.gridBuffer) {
+        transfer.push(paint.gridBuffer);
+      }
+      if (item.sample) {
+        showProgress(true, "Re-running sample project with image paint…");
+        const { payload, buffer: outBuffer } = await sendJob(
+          { type: "sample", options, paint },
+          transfer
+        );
+        renderResultCard(payload, outBuffer);
+      } else {
+        showProgress(true, `Re-processing ${item.filename} (${i + 1} of ${snapshot.length})…`);
+        const sendCopy = item.bytes.slice().buffer;
+        transfer.push(sendCopy);
+        const { payload, buffer: outBuffer } = await sendJob(
+          { type: "optimize", filename: item.filename, buffer: sendCopy, options, paint },
+          transfer
+        );
+        renderResultCard(payload, outBuffer);
+      }
+      updateButtons();
+    }
+  } catch (err) {
+    renderStandaloneError("Re-paint failed", err instanceof Error ? err.message : String(err));
+  } finally {
+    isBusy = false;
+    showProgress(false);
+    updateButtons();
+  }
+}
+
 async function runSample() {
   if (isBusy) return;
   isBusy = true;
   updateButtons();
   showProgress(true, "Generating and optimizing sample A1 project…");
   try {
-    const { payload, buffer: outBuffer } = await sendJob({
-      type: "sample",
-      options: currentOptions(),
-    });
+    loadedInputs.push({ sample: true });
+    const paint = buildPaintPayload();
+    const transfer = paint && paint.gridBuffer ? [paint.gridBuffer] : [];
+    const { payload, buffer: outBuffer } = await sendJob(
+      {
+        type: "sample",
+        options: currentOptions(),
+        paint,
+      },
+      transfer
+    );
     renderResultCard(payload, outBuffer);
   } catch (err) {
     renderStandaloneError("Sample failed", err instanceof Error ? err.message : String(err));
@@ -179,11 +568,14 @@ async function runSample() {
   }
 }
 
-function clearResults() {
+function clearResults(clearInputs = true) {
   for (const item of downloadables) {
     URL.revokeObjectURL(item.url);
   }
   downloadables.length = 0;
+  if (clearInputs) {
+    loadedInputs.length = 0;
+  }
   resultsList.replaceChildren();
   updateButtons();
 }
@@ -284,6 +676,27 @@ function renderResultCard(payload, outBuffer) {
     );
   } else {
     subline.append(el("span", "status-tag status-tag--neutral", "Already optimal"));
+  }
+
+  const paint = payload.paint;
+  if (paint) {
+    if (paint.applied) {
+      const pTag = el(
+        "span",
+        "status-tag status-tag--ok",
+        `Painted · ${paint.colors_used} ${paint.colors_used === 1 ? "color" : "colors"} (${paint.projection})`
+      );
+      pTag.title = `${paint.triangles_painted.toLocaleString()} triangles painted from reference image`;
+      subline.append(pTag);
+    } else if (paint.would_paint) {
+      subline.append(
+        el("span", "status-tag status-tag--neutral", `Would paint · ${(paint.palette || []).length} colors`)
+      );
+    } else if (paint.skipped && paint.reason) {
+      const sTag = el("span", "status-tag status-tag--neutral", "Paint skipped");
+      sTag.title = paint.reason;
+      subline.append(sTag);
+    }
   }
 
   if (payload.output_name && payload.filename) {
@@ -769,7 +1182,56 @@ btnDownloadAll.addEventListener("click", () => {
   });
 });
 
-btnClear.addEventListener("click", clearResults);
+btnClear.addEventListener("click", () => clearResults(true));
+
+// Reference image auto-painter events
+btnAttachImage.addEventListener("click", () => imageInput.click());
+btnChangeImage.addEventListener("click", () => imageInput.click());
+btnRemoveImage.addEventListener("click", removeReferenceImage);
+btnRerunPaint.addEventListener("click", rerunLoadedWithPaint);
+
+imageInput.addEventListener("change", () => {
+  if (imageInput.files && imageInput.files[0]) {
+    attachReferenceImage(imageInput.files[0]);
+    imageInput.value = "";
+  }
+});
+
+paintColorCount.addEventListener("change", () => recomputeImagePalette(false));
+paintAutocrop.addEventListener("change", () => recomputeImagePalette(true));
+btnResetPalette.addEventListener("click", () => {
+  paintState.palette = [...paintState.autoPalette];
+  renderPaintPalette();
+});
+
+["dragenter", "dragover"].forEach((evt) => {
+  paintPanel.addEventListener(evt, (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    paintPanel.classList.add("is-dragover");
+  });
+});
+
+["dragleave", "dragend"].forEach((evt) => {
+  paintPanel.addEventListener(evt, (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    paintPanel.classList.remove("is-dragover");
+  });
+});
+
+paintPanel.addEventListener("drop", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  paintPanel.classList.remove("is-dragover");
+  const dropped = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  const imgFile = dropped.find(
+    (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name)
+  );
+  if (imgFile) {
+    attachReferenceImage(imgFile);
+  }
+});
 
 // Pre-warm Pyodide in the background shortly after initial paint
 window.addEventListener("load", () => {

@@ -154,3 +154,139 @@ def test_worker_bridge_dry_run_and_edge_cases():
     )
     assert json.loads(bad_json)["status"] == "error"
     assert bad_bytes is None
+
+
+def test_encode_paint_color_matches_bambu_spec():
+    bridge = _load_worker_bridge()
+    enc = bridge["encode_paint_color"]
+    assert enc(1) == "4"
+    assert enc(2) == "8"
+    assert enc(3) == "0C"
+    assert enc(4) == "1C"
+    assert enc(7) == "4C"
+
+
+def test_worker_bridge_paints_uncolored_3mf_and_skips_already_colored():
+    bridge = _load_worker_bridge()
+    sample_bytes = bridge["make_sample_3mf"]()
+
+    # 2x2 quantized grid using 4 AMS colors: top-left=0, top-right=1, bottom-left=2, bottom-right=3
+    paint_cfg = json.dumps({
+        "palette": ["#E63946", "#F1FAEE", "#457B9D", "#1D3557"],
+        "width": 2,
+        "height": 2,
+        "projection": "front",
+        "mirror": True,
+        "only_if_uncolored": True,
+    })
+    grid = bytes([0, 1, 2, 3])
+
+    json_text, out_bytes = bridge["optimize_bytes"](
+        "sample_a1_tower.3mf", sample_bytes, False, False, True, paint_cfg, grid
+    )
+    payload = json.loads(json_text)
+    assert payload["status"] == "ok"
+    assert payload["paint"]["applied"] is True
+    assert payload["paint"]["triangles_painted"] == 24
+    assert payload["paint"]["colors_used"] >= 2
+    assert out_bytes is not None
+
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        assert zf.testzip() is None
+        model_xml = zf.read("3D/3dmodel.model").decode("utf-8")
+        assert 'paint_color="' in model_xml
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+        assert cfg["filament_colour"] == ["#E63946", "#F1FAEE", "#457B9D", "#1D3557"]
+        assert len(cfg["filament_type"]) == 4
+        assert cfg["textured_plate_temp"] == ["65", "65", "65", "65"]
+        assert len(cfg["different_settings_to_system"]) == 6
+
+    # Re-running with only_if_uncolored=True on the now-painted archive must skip painting
+    json_skip, _ = bridge["optimize_bytes"](
+        "already_painted.3mf", out_bytes, False, False, True, paint_cfg, grid
+    )
+    skip_payload = json.loads(json_skip)
+    assert skip_payload["status"] == "ok"
+    assert skip_payload["paint"]["applied"] is False
+    assert skip_payload["paint"]["skipped"] is True
+
+
+def test_worker_bridge_paints_nested_component_model_preserving_namespaces():
+    bridge = _load_worker_bridge()
+    settings = {
+        "printer_model": "Bambu Lab A1",
+        "filament_type": ["PLA"],
+        "filament_colour": ["#808080"],
+        "textured_plate_temp": ["55"],
+        "textured_plate_temp_initial_layer": ["55"],
+        "flush_volumes_matrix": ["0"],
+        "flush_volumes_vector": ["140", "140"],
+        "different_settings_to_system": ["", "", ""],
+        "sparse_infill_pattern": "gyroid",
+    }
+    root_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+       xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources>
+    <object id="2" type="model" p:UUID="abc">
+      <components>
+        <component p:path="/3D/Objects/part_1.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>
+      </components>
+    </object>
+  </resources>
+  <build><item objectid="2"/></build>
+</model>
+"""
+    sub_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+       xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources>
+    <object id="1" type="model" p:UUID="def">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/>
+          <vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/>
+          <vertex x="0" y="0" z="20"/><vertex x="20" y="0" z="20"/>
+          <vertex x="20" y="20" z="20"/><vertex x="0" y="20" z="20"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/>
+          <triangle v1="4" v2="5" v3="6"/>
+          <triangle v1="0" v2="1" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+</model>
+"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Metadata/project_settings.config", json.dumps(settings))
+        zf.writestr("3D/3dmodel.model", root_xml)
+        zf.writestr("3D/Objects/part_1.model", sub_xml)
+
+    paint_cfg = json.dumps({
+        "palette": ["#112233", "#AABBCC", "#FF5500"],
+        "width": 2,
+        "height": 2,
+        "projection": "top",
+        "mirror": True,
+        "only_if_uncolored": True,
+    })
+    json_text, out_bytes = bridge["optimize_bytes"](
+        "nested.3mf", buf.getvalue(), False, False, True, paint_cfg, bytes([0, 1, 2, 2])
+    )
+    payload = json.loads(json_text)
+    assert payload["paint"]["applied"] is True
+    assert payload["paint"]["triangles_painted"] == 4
+
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        assert zf.testzip() is None
+        sub_out = zf.read("3D/Objects/part_1.model").decode("utf-8")
+        assert 'p:UUID="def"' in sub_out
+        assert 'paint_color="' in sub_out
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+        assert len(cfg["flush_volumes_matrix"]) == 9
+        assert len(cfg["flush_volumes_vector"]) == 6
+        assert len(cfg["different_settings_to_system"]) == 5
