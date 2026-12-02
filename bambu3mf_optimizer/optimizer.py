@@ -1,0 +1,576 @@
+"""Inspect, diagnose, optimise and safely repackage Bambu Studio ``.3mf`` projects.
+
+Profile: maximum visual quality + rock-solid stability on bed-slingers
+(Bambu Lab A1 / A1 mini) with AMS. Only ``Metadata/project_settings.config``
+is rewritten; every other archive entry is copied byte-for-byte.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import xml.etree.ElementTree as ET
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from . import geometry
+
+PROJECT_SETTINGS = "Metadata/project_settings.config"
+MODEL_SETTINGS = "Metadata/model_settings.config"
+OPTIMIZED_SUFFIX = "_optimized"
+
+COLLISION_INFILL = {"grid", "triangles", "cubic"}
+FILAMENT_LEVEL_KEYS = {"textured_plate_temp", "textured_plate_temp_initial_layer"}
+PRINTER_LEVEL_KEYS = {"z_hop"}
+WARPING_MATERIALS = {"ABS", "ASA", "PC", "PA", "PA-CF", "PAHT-CF", "PET-CF", "PPS"}
+
+# Keys whose per-object overrides in model_settings.config would silently
+# defeat the project-level optimisation.
+WATCHED_OVERRIDE_KEYS = {
+    "layer_height", "enable_support", "support_type", "support_style", "support_threshold_angle",
+    "support_on_build_plate_only", "support_base_pattern_spacing", "support_interface_top_layers",
+    "support_interface_spacing", "support_object_xy_distance", "support_top_z_distance",
+    "raft_layers", "sparse_infill_pattern", "wall_loops", "outer_wall_speed",
+    "outer_wall_acceleration", "support_speed", "support_interface_speed", "travel_speed",
+    "flush_into_support", "reduce_crossing_wall", "tree_support_wall_count",
+}
+
+# Tall-part heuristic for bed-slingers.
+TALL_MIN_HEIGHT_MM = 30.0
+TALL_SLENDERNESS = 3.5
+
+# Bed-slingers: A1 / A1 mini, including internal codenames used by older files.
+BED_SLINGER_CODES = {"N1", "N2S"}
+
+
+class OptimizerError(Exception):
+    """Raised when a file cannot be processed safely."""
+
+
+class NotBambuProject(OptimizerError):
+    """The archive is a plain 3MF without Bambu Studio project settings."""
+
+
+def is_bed_slinger(printer: str) -> bool:
+    text = printer.upper()
+    tokens = set(text.replace("-", " ").split())
+    return "A1" in tokens or bool(tokens & BED_SLINGER_CODES)
+
+
+@dataclass
+class Change:
+    key: str
+    before: Any
+    after: Any
+    reason: str
+
+
+@dataclass
+class Inspection:
+    printer: str
+    filament_types: list[str]
+    used_filaments: list[int]
+    material: str
+    layer_height: float
+    object_count: int
+    ams_colors: int
+    support_enabled: bool
+    support_enforcers: bool
+    painted_supports: bool
+    current: dict[str, Any]
+
+
+@dataclass
+class Result:
+    source: Path
+    output: Path | None
+    inspection: Inspection
+    issues: list[str] = field(default_factory=list)
+    changes: list[Change] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    dry_run: bool = False
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _first(value: Any) -> Any:
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
+def _num(value: Any, default: float | None = None) -> float | None:
+    try:
+        return float(str(_first(value)).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return default
+
+
+def _nums(value: Any) -> list[float]:
+    items = value if isinstance(value, list) else [value]
+    out = []
+    for item in items:
+        n = _num(item)
+        if n is not None:
+            out.append(n)
+    return out
+
+
+def _fmt(x: float) -> str:
+    text = f"{x:.4f}".rstrip("0").rstrip(".")
+    return text if text not in ("", "-0") else "0"
+
+
+def _as_list(value: Any) -> list:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, list) else [value]
+
+
+def _same(old: Any, new: Any) -> bool:
+    if old is None:
+        return new is None
+    a, b = _as_list(old), _as_list(new)
+    if isinstance(old, list) != isinstance(new, list) or len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        nx, ny = _num(x), _num(y)
+        if nx is not None and ny is not None and "%" not in str(x) + str(y):
+            if abs(nx - ny) > 1e-9:
+                return False
+        elif str(x) != str(y):
+            return False
+    return True
+
+
+def material_family(filament_type: str) -> str:
+    t = (filament_type or "").strip().upper()
+    if t.startswith("PETG") or t in {"PET", "PCTG"}:
+        return "PETG"
+    if t.startswith("PLA"):
+        return "PLA"
+    return t or "UNKNOWN"
+
+
+def support_top_z_distance(material: str, layer_height: float) -> float:
+    """PLA: 0.16 (<=0.12) / 0.18 (~0.16) / 0.20 (>=0.20). PETG: +0.04."""
+    if layer_height <= 0.12 + 1e-6:
+        base = 0.16
+    elif layer_height < 0.20 - 1e-6:
+        base = 0.18
+    else:
+        base = 0.20
+    if material == "PETG":
+        base += 0.04
+    return round(base, 2)
+
+
+def output_path_for(source: Path) -> Path:
+    return source.with_name(f"{source.stem}{OPTIMIZED_SUFFIX}.3mf")
+
+
+def is_candidate(path: Path) -> bool:
+    name = path.name.lower()
+    return (
+        path.is_file()
+        and name.endswith(".3mf")
+        and not name.endswith(f"{OPTIMIZED_SUFFIX}.3mf")
+        and not name.endswith(".gcode.3mf")
+    )
+
+
+# --------------------------------------------------------------------------- model_settings
+
+
+@dataclass
+class _ModelInfo:
+    object_count: int = 0
+    names: dict[str, str] = field(default_factory=dict)
+    extruders: set[int] = field(default_factory=set)
+    support_enforcers: bool = False
+    object_support: bool = False
+    overrides: list[tuple[str, str, str]] = field(default_factory=list)  # (object, key, value)
+
+
+def _read_model_settings(raw: bytes | None) -> _ModelInfo:
+    info = _ModelInfo()
+    if not raw:
+        return info
+    text = raw.decode("utf-8", errors="replace")
+    info.support_enforcers = "support_enforcer" in text
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return info
+    for obj in root.findall("object"):
+        info.object_count += 1
+        oid = obj.get("id", "")
+        name = oid
+        for meta in obj.iter("metadata"):
+            key, value = meta.get("key"), meta.get("value", "")
+            if key == "name" and name == oid:
+                name = value
+        info.names[oid] = name
+        for meta in obj.iter("metadata"):
+            key, value = meta.get("key"), meta.get("value", "")
+            if key == "extruder":
+                try:
+                    info.extruders.add(int(value))
+                except ValueError:
+                    pass
+            elif key == "enable_support" and value == "1":
+                info.object_support = True
+            if key in WATCHED_OVERRIDE_KEYS:
+                info.overrides.append((name, key, value))
+    return info
+
+
+# --------------------------------------------------------------------------- inspection
+
+
+def inspect(cfg: dict, model: _ModelInfo, geo: geometry.GeometryReport | None) -> Inspection:
+    filament_types = [str(t) for t in _as_list(cfg.get("filament_type"))] or ["PLA"]
+    n_slots = len(filament_types)
+    if geo is not None and geo.painted_colors:
+        used = list(range(1, n_slots + 1))
+    else:
+        used = sorted(e for e in (model.extruders or {1}) if 1 <= e <= n_slots) or [1]
+    families = {material_family(filament_types[i - 1]) for i in used}
+    material = "PETG" if "PETG" in families else ("PLA" if "PLA" in families else sorted(families)[0])
+
+    printer = str(_first(cfg.get("printer_model")) or _first(cfg.get("printer_settings_id")) or "unknown")
+    painted = bool(geo and geo.painted_supports)
+    current_keys = [
+        "enable_support", "support_type", "support_style", "support_threshold_angle",
+        "support_base_pattern_spacing", "support_interface_top_layers", "support_interface_spacing",
+        "support_top_z_distance", "raft_layers", "sparse_infill_pattern", "sparse_infill_density",
+        "wall_loops", "outer_wall_speed", "support_speed", "travel_speed",
+    ]
+    return Inspection(
+        printer=printer,
+        filament_types=filament_types,
+        used_filaments=used,
+        material=material,
+        layer_height=_num(cfg.get("layer_height"), 0.2) or 0.2,
+        object_count=model.object_count,
+        ams_colors=len(set(used)),
+        support_enabled=str(_first(cfg.get("enable_support"))) == "1"
+        or model.support_enforcers
+        or model.object_support
+        or painted,
+        support_enforcers=model.support_enforcers,
+        painted_supports=painted,
+        current={k: cfg.get(k) for k in current_keys if k in cfg},
+    )
+
+
+# --------------------------------------------------------------------------- diagnostics
+
+
+def diagnose(cfg: dict, insp: Inspection) -> list[str]:
+    issues: list[str] = []
+    g = lambda k: _num(cfg.get(k))  # noqa: E731
+    support_limit = 50 if insp.material == "PETG" else 70
+
+    if insp.support_enabled:
+        if g("support_base_pattern_spacing") == 0:
+            issues.append("Solid/massive support base (support_base_pattern_spacing = 0)")
+        if g("support_interface_spacing") == 0:
+            issues.append("Solid support interface (support_interface_spacing = 0) - hard removal, scarred surface")
+        if (g("support_interface_top_layers") or 0) > 3:
+            issues.append(f"Excessive interface layers (support_interface_top_layers = {g('support_interface_top_layers'):g})")
+        if (g("raft_first_layer_expansion") or 0) < 5:
+            issues.append("Missing base expansion on supports (raft_first_layer_expansion < 5) - tree bases can detach")
+        if max(_nums(cfg.get("support_speed")) or [0]) > support_limit:
+            issues.append(f"Support speed too high for a moving Y-bed (> {support_limit} mm/s)")
+        if max(_nums(cfg.get("support_interface_speed")) or [0]) > 45:
+            issues.append("Support interface speed > 45 mm/s - rough supported surfaces")
+        if not str(_first(cfg.get("support_type")) or "").startswith("tree"):
+            issues.append(f"Non-tree supports ({_first(cfg.get('support_type'))}) - more scarring and material")
+    if (g("raft_layers") or 0) > 0:
+        issues.append(f"Unnecessary raft enabled (raft_layers = {g('raft_layers'):g})")
+    if str(_first(cfg.get("flush_into_support"))) == "1":
+        issues.append("AMS flushing into supports (flush_into_support = 1) - weak, unpredictable supports")
+    pattern = str(_first(cfg.get("sparse_infill_pattern")) or "")
+    if pattern in COLLISION_INFILL:
+        issues.append(f"Crossing infill pattern '{pattern}' - nozzle collisions at intersections")
+    if max(_nums(cfg.get("travel_speed")) or [0]) > 400:
+        issues.append("Travel speed > 400 mm/s - Y-bed jerk can knock over tall parts/supports")
+    if str(_first(cfg.get("reduce_crossing_wall"))) != "1":
+        issues.append("No wall-crossing protection (reduce_crossing_wall = 0)")
+    if min(_nums(cfg.get("z_hop")) or [0]) < 0.4:
+        issues.append("Z-hop < 0.4 mm - nozzle can catch printed edges/supports")
+    if max(_nums(cfg.get("outer_wall_speed")) or [0]) > 60:
+        issues.append("Outer wall speed > 60 mm/s - uneven sheen, softer details")
+    if max(_nums(cfg.get("outer_wall_acceleration")) or [0]) > 2000:
+        issues.append("Outer wall acceleration > 2000 mm/s² - ringing on a bed-slinger")
+    if (g("wall_loops") or 0) < 2:
+        issues.append("Fewer than 2 wall loops")
+    return issues
+
+
+# --------------------------------------------------------------------------- optimisation
+
+
+class _Editor:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.changes: list[Change] = []
+
+    def _commit(self, key: str, new: Any, reason: str) -> None:
+        old = self.cfg.get(key)
+        if not _same(old, new):
+            self.cfg[key] = new
+            self.changes.append(Change(key, old, new, reason))
+
+    def set(self, key: str, value: str, reason: str, list_default: bool = False) -> None:
+        old = self.cfg.get(key)
+        if isinstance(old, list):
+            new: Any = [value] * max(1, len(old))
+        elif old is None:
+            new = [value] if list_default else value
+        else:
+            new = value
+        self._commit(key, new, reason)
+
+    def map_numeric(self, key: str, fn: Callable[[float], float], default: str, reason: str,
+                    list_default: bool = False) -> None:
+        old = self.cfg.get(key)
+        if old is None:
+            return self.set(key, default, reason, list_default)
+
+        def conv(item: Any) -> Any:
+            n = _num(item)
+            if n is None:
+                return item
+            m = fn(n)
+            return item if abs(m - n) < 1e-9 else _fmt(m)
+
+        new = [conv(i) for i in old] if isinstance(old, list) else conv(old)
+        self._commit(key, new, reason)
+
+
+def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False) -> list[Change]:
+    ed = _Editor(cfg)
+    petg = insp.material == "PETG"
+
+    if insp.support_enabled:
+        current_type = str(_first(cfg.get("support_type")) or "")
+        if preserve_manual and current_type.endswith("(manual)"):
+            ed.set("support_type", "tree(manual)", "Tree supports, manual painting preserved on request")
+        else:
+            ed.set("support_type", "tree(auto)", "Tree supports: fewer contact scars, less material")
+        ed.set("support_style", "tree_strong", "Stiff trunks resist bed movement on A1")
+        ed.set("support_threshold_angle", "30", "Support only real overhangs")
+        ed.set("support_on_build_plate_only", "1", "No supports landing on the part surface")
+        ed.set("tree_support_wall_count", "2", "Stronger tree trunks")
+        ed.set("raft_first_layer_expansion", "5", "Wide tree bases prevent bed detachment")
+        ed.set("support_base_pattern_spacing", "2.5", "Lighter base, easy removal")
+        ed.set("support_interface_top_layers", "2", "Enough interface for a clean finish")
+        ed.set("support_interface_spacing", "0.2", "Dense-but-not-solid interface: smooth, removable")
+        ed.set("support_object_xy_distance", "0.35", "Keeps supports from fusing to walls")
+        z = support_top_z_distance(insp.material, insp.layer_height)
+        ed.set("support_top_z_distance", _fmt(z),
+               f"{insp.material} @ {insp.layer_height:g} mm layer: clean release without sagging")
+
+    ed.set("raft_layers", "0", "Raft unnecessary; worse bottom finish")
+
+    pattern = str(_first(cfg.get("sparse_infill_pattern")) or "")
+    if pattern in COLLISION_INFILL:
+        ed.set("sparse_infill_pattern", "gyroid", "No crossing lines -> no nozzle scraping/collisions")
+
+    ed.map_numeric("wall_loops", lambda v: max(v, 2), "2", "Minimum 2 walls for strength/finish")
+    ed.map_numeric("outer_wall_speed", lambda v: min(v, 60), "60",
+                   "Uniform sheen and sharp details", list_default=True)
+    ed.map_numeric("outer_wall_acceleration", lambda v: min(v, 2000), "2000",
+                   "Less ringing on a moving Y-bed", list_default=True)
+    ed.set("reduce_crossing_wall", "1", "Avoid travel across walls (no scars/collisions)")
+    ed.map_numeric("z_hop", lambda v: max(v, 0.4), "0.4", "Clear printed edges and supports",
+                   list_default=True)
+
+    ed.set("flush_into_support", "0", "Never purge AMS colour changes into supports")
+    ed.set("support_speed", "50" if petg else "70",
+           f"Stable supports on bed-slinger ({insp.material})", list_default=True)
+    ed.set("support_interface_speed", "45", "Smooth supported surfaces", list_default=True)
+    ed.set("travel_speed", "400", "Less Y-bed jerk; protects tall parts/supports", list_default=True)
+
+    # PLA plate temperature on textured PEI (per filament slot).
+    types = insp.filament_types
+    for key in ("textured_plate_temp", "textured_plate_temp_initial_layer"):
+        old = cfg.get(key)
+        if old is None:
+            continue
+        items = _as_list(old)
+        new_items = list(items)
+        for i, item in enumerate(items):
+            fam = material_family(types[i]) if i < len(types) else insp.material
+            n = _num(item)
+            if fam == "PLA" and n is not None and n < 60:
+                new_items[i] = "65"
+        ed._commit(key, new_items if isinstance(old, list) else new_items[0],
+                   "PLA adhesion on textured PEI")
+
+    return ed.changes
+
+
+def sync_different_settings(cfg: dict, changes: list[Change], n_filaments: int) -> None:
+    """Append modified keys to ``different_settings_to_system`` (no duplicates)."""
+    keys = [c.key for c in changes]
+    if not keys:
+        return
+    current = cfg.get("different_settings_to_system")
+    if not isinstance(current, list) or not current:
+        current = [""] + [""] * n_filaments + [""]
+
+    def merge(entry: str, extra: list[str]) -> str:
+        items = [k for k in str(entry).split(";") if k]
+        for k in extra:
+            if k not in items:
+                items.append(k)
+        return ";".join(items)
+
+    current = list(current)
+    current[0] = merge(current[0], keys)  # all keys -> process slot (Bambu sync)
+    filament_keys = [k for k in keys if k in FILAMENT_LEVEL_KEYS]
+    for i in range(1, min(len(current) - 1, n_filaments + 1)):
+        if filament_keys:
+            current[i] = merge(current[i], filament_keys)
+    printer_keys = [k for k in keys if k in PRINTER_LEVEL_KEYS]
+    if printer_keys and len(current) >= 2:
+        current[-1] = merge(current[-1], printer_keys)
+    cfg["different_settings_to_system"] = current
+
+
+# --------------------------------------------------------------------------- warnings
+
+
+def build_warnings(cfg: dict, insp: Inspection, model: _ModelInfo,
+                   geo: geometry.GeometryReport | None, names: list[str]) -> list[str]:
+    warnings: list[str] = []
+    if not is_bed_slinger(insp.printer):
+        warnings.append(f"Printer is '{insp.printer}', profile is tuned for bed-slingers (A1); limits are conservative.")
+    families = {material_family(insp.filament_types[i - 1]) for i in insp.used_filaments}
+    if {"PLA", "PETG"} <= families:
+        warnings.append("PLA + PETG mixed in one print: they do not bond (fine only if PETG is used as a support interface).")
+    others = families - {"PLA", "PETG"}
+    if others:
+        warnings.append(f"Material(s) {', '.join(sorted(others))} outside the PLA/PETG profile; PLA baseline used for z-distance.")
+        if others & WARPING_MATERIALS and (_num(cfg.get("raft_layers")) or 0) == 0:
+            warnings.append("Warping-prone material: consider a brim/enclosure since raft is disabled.")
+    for obj, key, value in model.overrides:
+        warnings.append(f"Object '{obj}' overrides {key}={value} in model_settings.config (left untouched).")
+    if geo is not None:
+        brim = str(_first(cfg.get("brim_type")) or "auto_brim")
+        brim_w = _num(cfg.get("brim_width"), 0) or 0
+        brim_ok = brim in {"outer_only", "outer_and_inner"} and brim_w >= 5
+        for part in geo.parts:
+            if part.height >= TALL_MIN_HEIGHT_MM and part.slenderness >= TALL_SLENDERNESS and not brim_ok:
+                warnings.append(
+                    f"'{part.name}' is {part.height:.0f} mm tall on ~{part.contact_area:.0f} mm² of bed contact: "
+                    "set brim_type=outer_only with brim_width 5-8 mm (bed-slinger tip-over risk)."
+                )
+    if any(n.startswith("Metadata/") and n.endswith(".gcode") for n in names):
+        warnings.append("Archive contains pre-sliced G-code; it is now stale - re-slice in Bambu Studio before printing.")
+    return warnings
+
+
+# --------------------------------------------------------------------------- packaging
+
+
+def _write_archive(source: Path, target: Path, new_settings: bytes) -> None:
+    with zipfile.ZipFile(source) as zin, zipfile.ZipFile(target, "w") as zout:
+        for info in zin.infolist():
+            zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            zi.compress_type = info.compress_type
+            zi.external_attr = info.external_attr
+            zi.create_system = info.create_system
+            zi.comment = info.comment
+            if info.filename == PROJECT_SETTINGS:
+                zout.writestr(zi, new_settings)
+                continue
+            if info.is_dir():
+                zout.writestr(zi, b"")
+                continue
+            with zin.open(info) as src, zout.open(zi, "w", force_zip64=info.file_size > 0x7FFFFFFF) as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+
+
+def validate(source: Path, output: Path, expected: dict) -> None:
+    with zipfile.ZipFile(output) as zout, zipfile.ZipFile(source) as zin:
+        bad = zout.testzip()
+        if bad is not None:
+            raise OptimizerError(f"Corrupted entry in output: {bad}")
+        if zout.namelist() != zin.namelist():
+            raise OptimizerError("Output archive entries differ from the original")
+        for a, b in zip(zin.infolist(), zout.infolist()):
+            if a.filename != PROJECT_SETTINGS and (a.CRC != b.CRC or a.file_size != b.file_size):
+                raise OptimizerError(f"Entry changed unexpectedly: {a.filename}")
+        try:
+            written = json.loads(zout.read(PROJECT_SETTINGS).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise OptimizerError(f"Invalid project_settings.config JSON: {exc}") from exc
+        if written != expected:
+            raise OptimizerError("Written project_settings.config does not match the optimised settings")
+
+
+# --------------------------------------------------------------------------- entry point
+
+
+def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run: bool = False,
+                 analyze_geometry: bool = True) -> Result:
+    source = Path(path).expanduser().resolve()
+    if not source.is_file():
+        raise OptimizerError(f"File not found: {source}")
+    if source.name.lower().endswith(f"{OPTIMIZED_SUFFIX}.3mf"):
+        raise OptimizerError(f"Already an optimised output: {source.name}")
+
+    try:
+        zf = zipfile.ZipFile(source)
+    except zipfile.BadZipFile as exc:
+        raise OptimizerError(f"Not a valid 3MF/ZIP archive: {source.name}") from exc
+    with zf:
+        names = zf.namelist()
+        if PROJECT_SETTINGS not in names:
+            raise NotBambuProject(f"{source.name}: no {PROJECT_SETTINGS} (not a Bambu Studio project)")
+        raw = zf.read(PROJECT_SETTINGS)
+        try:
+            cfg = json.loads(raw.decode("utf-8-sig"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise OptimizerError(f"{source.name}: project_settings.config is not valid JSON") from exc
+        model = _read_model_settings(zf.read(MODEL_SETTINGS) if MODEL_SETTINGS in names else None)
+        geo = None
+        if analyze_geometry:
+            try:
+                geo = geometry.analyze(zf, model.names)
+            except Exception:  # geometry is advisory only; never block optimisation
+                geo = None
+
+    insp = inspect(cfg, model, geo)
+    issues = diagnose(cfg, insp)
+    changes = optimize(cfg, insp, preserve_manual=preserve_manual)
+    sync_different_settings(cfg, changes, len(insp.filament_types))
+    warnings = build_warnings(cfg, insp, model, geo, names)
+
+    result = Result(source=source, output=None, inspection=insp, issues=issues, changes=changes,
+                    warnings=warnings, dry_run=dry_run)
+    if dry_run:
+        return result
+
+    output = output_path_for(source)
+    if output == source:
+        raise OptimizerError("Refusing to overwrite the original file")
+    payload = json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8")
+    tmp = output.with_name(output.name + ".tmp")
+    try:
+        _write_archive(source, tmp, payload)
+        validate(source, tmp, cfg)
+        os.replace(tmp, output)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    result.output = output
+    return result

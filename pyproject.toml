@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bambu3mf-optimizer"
+version = "0.1.0"
+description = "Agent + CLI that inspects and optimises Bambu Studio .3mf projects for maximum quality and stability on bed-slingers (Bambu Lab A1)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+bambu3mf-optimize = "bambu3mf_optimizer.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["bambu3mf_optimizer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
