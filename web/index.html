@@ -202,6 +202,18 @@
             <input id="opt-dry-run" type="checkbox" />
             <span>Preview only (dry run)</span>
           </label>
+          <span class="options-divider" aria-hidden="true"></span>
+          <label class="option-toggle" for="opt-auto-orient">
+            <input id="opt-auto-orient" type="checkbox" />
+            <span>Auto-rotate for best orientation</span>
+          </label>
+          <label class="paint-select-group" for="opt-orient-goal">
+            <span>Goal</span>
+            <select id="opt-orient-goal" class="axis-select">
+              <option value="hide_front" selected>Hide supports on front (-Y)</option>
+              <option value="min_supports">Min supports &amp; max stability</option>
+            </select>
+          </label>
         </div>
       </section>
 
@@ -214,6 +226,9 @@
         <div class="results-toolbar">
           <h2 id="results-heading" class="results-heading">Results</h2>
           <div class="results-toolbar-actions">
+            <button id="btn-rerun" class="btn btn-secondary btn-sm" type="button" hidden>
+              Re-run with current options
+            </button>
             <button id="btn-download-all" class="btn btn-primary btn-sm" type="button" hidden>
               Download all optimized
             </button>

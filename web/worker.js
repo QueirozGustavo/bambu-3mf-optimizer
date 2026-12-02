@@ -610,6 +610,495 @@ def _archive_has_paint(archive_path: Path) -> bool:
     return False
 
 
+_BUILD_BLOCK_RE = re.compile("<build[^>]*>.*?</build>", re.DOTALL)
+_ITEM_TAG_RE = re.compile("<item[" + _WS + "][^>]*>", re.DOTALL)
+_TRANSFORM_ATTR_RE = re.compile("[" + _WS + "]+transform=" + chr(34) + "[^" + chr(34) + "]*" + chr(34))
+
+
+def _rot_matrix(rx_deg: float, ry_deg: float, rz_deg: float) -> tuple:
+    """Return 3x3 rotation matrix R = Rz(rz) @ Ry(ry) @ Rx(rx)."""
+    ax, ay, az = math.radians(rx_deg), math.radians(ry_deg), math.radians(rz_deg)
+    cx, sx = math.cos(ax), math.sin(ax)
+    cy, sy = math.cos(ay), math.sin(ay)
+    cz, sz = math.cos(az), math.sin(az)
+    return (
+        (cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx),
+        (sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx),
+        (-sy, cy * sx, cy * cx),
+    )
+
+
+def _align_normal_down_matrix(nx: float, ny: float, nz: float) -> tuple:
+    """Return 3x3 rotation matrix rotating unit vector (nx, ny, nz) to (0, 0, -1)."""
+    # Target is t = (0, 0, -1); dot = -nz
+    dot = max(-1.0, min(1.0, -nz))
+    if dot > 0.9995:
+        return ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    if dot < -0.9995:
+        return _rot_matrix(180.0, 0.0, 0.0)
+    # Axis = n x t = (-ny, nx, 0)
+    ax, ay = -ny, nx
+    alen = math.hypot(ax, ay) or 1.0
+    ux, uy = ax / alen, ay / alen
+    angle = math.acos(dot)
+    c, s = math.cos(angle), math.sin(angle)
+    omc = 1.0 - c
+    return (
+        (c + ux * ux * omc, ux * uy * omc, uy * s),
+        (uy * ux * omc, c + uy * uy * omc, -ux * s),
+        (-uy * s, ux * s, c),
+    )
+
+
+def _matrix_to_euler_deg(R: tuple) -> tuple[int, int, int]:
+    """Extract readable (rx, ry, rz) degrees from R = Rz @ Ry @ Rx."""
+    sy = max(-1.0, min(1.0, -R[2][0]))
+    ry = math.asin(sy)
+    if abs(math.cos(ry)) > 1e-5:
+        rx = math.atan2(R[2][1], R[2][2])
+        rz = math.atan2(R[1][0], R[0][0])
+    else:
+        rx = math.atan2(-R[1][2], R[1][1])
+        rz = 0.0
+    def _clean(deg: float) -> int:
+        v = int(round(deg))
+        return 0 if v == -180 or v == 360 or v == -360 else v
+    return (_clean(math.degrees(rx)), _clean(math.degrees(ry)), _clean(math.degrees(rz)))
+
+
+def _mat_mul3(A: tuple, B: tuple) -> tuple:
+    return tuple(
+        tuple(sum(A[i][k] * B[k][j] for k in range(3)) for j in range(3))
+        for i in range(3)
+    )
+
+
+def _matrix_to_3mf(R: tuple) -> tuple:
+    """Convert column-vector 3x3 matrix R into 3MF 12-float row-vector transform."""
+    return (
+        R[0][0], R[1][0], R[2][0],
+        R[0][1], R[1][1], R[2][1],
+        R[0][2], R[1][2], R[2][2],
+        0.0, 0.0, 0.0,
+    )
+
+
+def _format_rotation(rx: int, ry: int, rz: int) -> str:
+    parts = []
+    if rx:
+        parts.append(f"X {rx:+d}°")
+    if ry:
+        parts.append(f"Y {ry:+d}°")
+    if rz:
+        parts.append(f"Z {rz:+d}°")
+    return " · ".join(parts) if parts else "0° (current)"
+
+
+def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) -> dict:
+    r00, r01, r02 = R[0]
+    r10, r11, r12 = R[1]
+    r20, r21, r22 = R[2]
+
+    zmin = math.inf
+    zmax = -math.inf
+    xmin = ymin = math.inf
+    xmax = ymax = -math.inf
+    rotated = []
+    for area, cx, cy, cz, nx, ny, nz, is_front in tris_data:
+        rx = r00 * cx + r01 * cy + r02 * cz
+        ry = r10 * cx + r11 * cy + r12 * cz
+        rz = r20 * cx + r21 * cy + r22 * cz
+        rnz = r20 * nx + r21 * ny + r22 * nz
+        if rz < zmin:
+            zmin = rz
+        if rz > zmax:
+            zmax = rz
+        if rx < xmin:
+            xmin = rx
+        if rx > xmax:
+            xmax = rx
+        if ry < ymin:
+            ymin = ry
+        if ry > ymax:
+            ymax = ry
+        rotated.append((area, rz, rnz, is_front))
+
+    bed_z = zmin + 0.4
+    overhang = 0.0
+    steep_overhang = 0.0
+    front_overhang = 0.0
+    bed_contact = 0.0
+
+    for area, rz, rnz, is_front in rotated:
+        if rnz < -0.94 and rz <= bed_z:
+            bed_contact += area
+        elif rnz < -0.707 and rz > bed_z:
+            overhang += area
+            if rnz < -0.866:
+                steep_overhang += area
+            if is_front:
+                front_overhang += area
+
+    height = max(0.0, zmax - zmin)
+    size_x = max(0.0, xmax - xmin)
+    size_y = max(0.0, ymax - ymin)
+    slenderness = height / math.sqrt(max(bed_contact, 1.0))
+
+    if goal == "hide_front":
+        score = (
+            front_overhang * 5.0
+            + overhang * 1.0
+            + steep_overhang * 0.8
+            + max(0.0, slenderness - 3.5) * 40.0
+            - min(bed_contact, total_area * 0.25) * 0.35
+        )
+    else:
+        score = (
+            overhang * 1.5
+            + steep_overhang * 1.2
+            + max(0.0, slenderness - 3.0) * 65.0
+            + height * 0.4
+            - min(bed_contact, total_area * 0.35) * 0.8
+        )
+
+    return {
+        "score": score,
+        "overhang_area": round(overhang, 1),
+        "front_overhang_area": round(front_overhang, 1),
+        "bed_contact": round(bed_contact, 1),
+        "height": round(height, 1),
+        "size_x": round(size_x, 1),
+        "size_y": round(size_y, 1),
+        "slenderness": round(slenderness, 2),
+    }
+
+
+def _patch_build_item_transforms(xml_text: str, new_transforms_by_index: dict[int, tuple]) -> str:
+    """Update transform="..." on specific <item> tags inside <build> preserving XML formatting."""
+    idx = [0]
+
+    def _fmt_tf(tf: tuple) -> str:
+        return " ".join(f"{v:.6f}".rstrip("0").rstrip(".") or "0" for v in tf)
+
+    def _replace_item(item_match):
+        i = idx[0]
+        idx[0] += 1
+        tag = item_match.group(0)
+        tf = new_transforms_by_index.get(i)
+        if tf is None:
+            return tag
+        cleaned = _TRANSFORM_ATTR_RE.sub("", tag)
+        attr = " transform=" + chr(34) + _fmt_tf(tf) + chr(34)
+        if cleaned.endswith("/>"):
+            return cleaned[:-2] + attr + "/>"
+        return cleaned[:-1] + attr + ">"
+
+    def _replace_build(build_match):
+        return _ITEM_TAG_RE.sub(_replace_item, build_match.group(0))
+
+    return _BUILD_BLOCK_RE.sub(_replace_build, xml_text, count=1)
+
+
+def _analyze_and_orient_archive(
+    archive_path: Path,
+    model_names: dict[str, str],
+    goal: str,
+    apply_rotation: bool,
+    has_manual_supports: bool,
+    bed_slinger: bool,
+) -> dict:
+    """Evaluate print orientations per part and optionally apply optimal transforms in-place."""
+    results_list: list[dict] = []
+    transforms_to_patch: dict[int, tuple] = {}
+    any_recommended = False
+
+    with zipfile.ZipFile(archive_path) as zin:
+        names = zin.namelist()
+        if geometry.ROOT_MODEL not in names:
+            return {"goal": goal, "applied": False, "parts": []}
+
+        parsed_cache: dict[str, dict] = {}
+        root_raw = zin.read(geometry.ROOT_MODEL)
+        root_objs, build_items = _parse_model_geometry(root_raw)
+        parsed_cache[geometry.ROOT_MODEL] = root_objs
+
+        def _get_objs(path: str):
+            norm = path.lstrip("/")
+            if norm not in parsed_cache:
+                if norm not in names:
+                    parsed_cache[norm] = {}
+                    return {}
+                objs, _ = _parse_model_geometry(zin.read(norm))
+                parsed_cache[norm] = objs
+            return parsed_cache[norm]
+
+        for item_idx, (oid, item_tf, printable) in enumerate(build_items):
+            if not printable:
+                continue
+
+            # Collect all world-space triangles + vertices belonging to this build item
+            world_verts: list[tuple[float, float, float]] = []
+            tris_raw: list[tuple[float, float, float, float, float, float, float, bool]] = []
+            total_area = 0.0
+            normal_bins: dict[tuple[int, int, int], list] = {}
+
+            def _collect(mpath: str, cur_oid: str, tf: tuple, depth: int = 0):
+                nonlocal total_area
+                if depth > 16:
+                    return
+                obj = _get_objs(mpath).get(cur_oid)
+                if obj is None:
+                    return
+                verts, tris, comps = obj
+                if verts and tris:
+                    wverts = [
+                        (
+                            x * tf[0] + y * tf[3] + z * tf[6] + tf[9],
+                            x * tf[1] + y * tf[4] + z * tf[7] + tf[10],
+                            x * tf[2] + y * tf[5] + z * tf[8] + tf[11],
+                        )
+                        for x, y, z in verts
+                    ]
+                    world_verts.extend(wverts)
+                    nv = len(wverts)
+                    stride = max(1, len(tris) // 15000)
+                    for ti in range(0, len(tris), stride):
+                        v1, v2, v3 = tris[ti]
+                        if v1 >= nv or v2 >= nv or v3 >= nv:
+                            continue
+                        a, b, c = wverts[v1], wverts[v2], wverts[v3]
+                        e1x, e1y, e1z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+                        e2x, e2y, e2z = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+                        nx = e1y * e2z - e1z * e2y
+                        ny = e1z * e2x - e1x * e2z
+                        nz = e1x * e2y - e1y * e2x
+                        mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+                        if mag < 1e-8:
+                            continue
+                        area = 0.5 * mag * stride
+                        nx, ny, nz = nx / mag, ny / mag, nz / mag
+                        cx = (a[0] + b[0] + c[0]) / 3.0
+                        cy = (a[1] + b[1] + c[1]) / 3.0
+                        cz = (a[2] + b[2] + c[2]) / 3.0
+                        is_front = ny < -0.25
+                        tris_raw.append((area, cx, cy, cz, nx, ny, nz, is_front))
+                        total_area += area
+                        bk = (int(round(nx * 6)), int(round(ny * 6)), int(round(nz * 6)))
+                        entry = normal_bins.get(bk)
+                        if entry is None:
+                            normal_bins[bk] = [area, nx * area, ny * area, nz * area]
+                        else:
+                            entry[0] += area
+                            entry[1] += nx * area
+                            entry[2] += ny * area
+                            entry[3] += nz * area
+                for cpath, cid, ctf in comps:
+                    _collect(cpath or mpath, cid, geometry.compose(ctf, tf), depth + 1)
+
+            _collect(geometry.ROOT_MODEL, oid, item_tf)
+            if not tris_raw or not world_verts:
+                continue
+
+            # Build candidate rotation matrices
+            if goal == "hide_front":
+                euler_cands = [
+                    (0, 0, 0),
+                    (-15, 0, 0), (-25, 0, 0), (-35, 0, 0), (-45, 0, 0), (-90, 0, 0),
+                    (90, 0, 0), (180, 0, 0), (0, 90, 0), (0, -90, 0),
+                ]
+            else:
+                euler_cands = [
+                    (0, 0, 0), (180, 0, 0), (90, 0, 0), (-90, 0, 0), (0, 90, 0), (0, -90, 0),
+                    (-25, 0, 0), (25, 0, 0), (0, 25, 0), (0, -25, 0),
+                ]
+
+            candidates: list[tuple[tuple[int, int, int], tuple]] = [
+                (ang, _rot_matrix(*ang)) for ang in euler_cands
+            ]
+            # Add top data-driven flat faces from the mesh itself
+            top_faces = sorted(normal_bins.values(), key=lambda x: x[0], reverse=True)[:4]
+            seen_eulers = {ang for ang, _ in candidates}
+            for f_area, sx, sy, sz in top_faces:
+                if f_area < total_area * 0.04:
+                    continue
+                fl = math.sqrt(sx * sx + sy * sy + sz * sz) or 1.0
+                R_face = _align_normal_down_matrix(sx / fl, sy / fl, sz / fl)
+                eul = _matrix_to_euler_deg(R_face)
+                if eul not in seen_eulers:
+                    seen_eulers.add(eul)
+                    candidates.append((eul, R_face))
+
+            baseline = _score_orientation(tris_raw, candidates[0][1], goal, total_area)
+            best_euler, best_R, best_metrics = (0, 0, 0), candidates[0][1], baseline
+
+            for eul, R_cand in candidates[1:]:
+                m = _score_orientation(tris_raw, R_cand, goal, total_area)
+                if m["score"] < best_metrics["score"]:
+                    best_euler, best_R, best_metrics = eul, R_cand, m
+
+            # Meaningful improvement threshold (hysteresis)
+            meaningful = False
+            if best_euler != (0, 0, 0):
+                score_drop = baseline["score"] - best_metrics["score"]
+                rel_improve = score_drop / max(abs(baseline["score"]), 10.0)
+                front_fixed = (
+                    goal == "hide_front"
+                    and baseline["front_overhang_area"] >= 5.0
+                    and best_metrics["front_overhang_area"] <= baseline["front_overhang_area"] * 0.55
+                )
+                stability_fixed = (
+                    baseline["slenderness"] >= TALL_SLENDERNESS
+                    and best_metrics["slenderness"] < 3.0
+                    and best_metrics["overhang_area"] <= baseline["overhang_area"] * 1.15
+                )
+                overhang_drop = (
+                    baseline["overhang_area"] >= 10.0
+                    and best_metrics["overhang_area"] <= baseline["overhang_area"] * 0.75
+                )
+                if rel_improve >= 0.15 or front_fixed or stability_fixed or overhang_drop:
+                    meaningful = True
+
+            # Optional bed-slinger Y-axis alignment for tall elongated parts in min_supports mode
+            if (
+                bed_slinger
+                and goal == "min_supports"
+                and best_metrics["height"] >= TALL_MIN_HEIGHT_MM
+                and best_metrics["size_x"] > best_metrics["size_y"] * 1.35
+            ):
+                R_z90 = _rot_matrix(0.0, 0.0, 90.0)
+                best_R = _mat_mul3(R_z90, best_R)
+                best_euler = _matrix_to_euler_deg(best_R)
+                best_metrics = _score_orientation(tris_raw, best_R, goal, total_area)
+                meaningful = True
+
+            if not meaningful:
+                best_euler = (0, 0, 0)
+                best_R = candidates[0][1]
+                best_metrics = baseline
+            else:
+                any_recommended = True
+
+            # Build concise human-readable reason
+            reasons = []
+            if meaningful:
+                if goal == "hide_front" and baseline["front_overhang_area"] > best_metrics["front_overhang_area"] + 1.0:
+                    reasons.append(
+                        f"hides front overhangs ({baseline['front_overhang_area']:.0f} -> {best_metrics['front_overhang_area']:.0f} mm²)"
+                    )
+                if baseline["overhang_area"] > best_metrics["overhang_area"] + 2.0:
+                    pct = int(round((1.0 - best_metrics["overhang_area"] / max(baseline["overhang_area"], 1e-6)) * 100))
+                    reasons.append(f"-{pct}% total overhangs")
+                if best_metrics["bed_contact"] > baseline["bed_contact"] * 1.25 + 10.0:
+                    reasons.append(
+                        f"bed contact {baseline['bed_contact']:.0f} -> {best_metrics['bed_contact']:.0f} mm²"
+                    )
+                if baseline["slenderness"] >= TALL_SLENDERNESS and best_metrics["slenderness"] < 3.0:
+                    reasons.append("eliminates tip-over risk")
+                if not reasons:
+                    reasons.append("better bed-slinger stability & support angle")
+
+            applied_here = False
+            if meaningful and apply_rotation and not has_manual_supports:
+                # Compose rotation around part XY center and re-ground z_min = 0
+                old_xs = [v[0] for v in world_verts]
+                old_ys = [v[1] for v in world_verts]
+                old_cx = 0.5 * (min(old_xs) + max(old_xs))
+                old_cy = 0.5 * (min(old_ys) + max(old_ys))
+
+                tf_rot = geometry.compose(item_tf, _matrix_to_3mf(best_R))
+                r00, r01, r02 = best_R[0]
+                r10, r11, r12 = best_R[1]
+                r20, r21, r22 = best_R[2]
+                nx_min = ny_min = nz_min = math.inf
+                nx_max = ny_max = -math.inf
+                for wx, wy, wz in world_verts:
+                    rx = r00 * wx + r01 * wy + r02 * wz
+                    ry = r10 * wx + r11 * wy + r12 * wz
+                    rz = r20 * wx + r21 * wy + r22 * wz
+                    if rx < nx_min:
+                        nx_min = rx
+                    if rx > nx_max:
+                        nx_max = rx
+                    if ry < ny_min:
+                        ny_min = ry
+                    if ry > ny_max:
+                        ny_max = ry
+                    if rz < nz_min:
+                        nz_min = rz
+                shift_x = old_cx - 0.5 * (nx_min + nx_max)
+                shift_y = old_cy - 0.5 * (ny_min + ny_max)
+                shift_z = -nz_min
+                final_tf = (
+                    tf_rot[0], tf_rot[1], tf_rot[2],
+                    tf_rot[3], tf_rot[4], tf_rot[5],
+                    tf_rot[6], tf_rot[7], tf_rot[8],
+                    tf_rot[9] + shift_x, tf_rot[10] + shift_y, tf_rot[11] + shift_z,
+                )
+                transforms_to_patch[item_idx] = final_tf
+                applied_here = True
+
+            part_label = model_names.get(oid) or f"object {oid}"
+            results_list.append({
+                "object_id": oid,
+                "name": part_label,
+                "recommended": meaningful,
+                "applied": applied_here,
+                "rotation": list(best_euler),
+                "rotation_label": _format_rotation(*best_euler),
+                "reason": "; ".join(reasons) if reasons else "Current orientation is already optimal",
+                "before": {
+                    "overhang_area": baseline["overhang_area"],
+                    "front_overhang_area": baseline["front_overhang_area"],
+                    "bed_contact": baseline["bed_contact"],
+                    "height": baseline["height"],
+                    "slenderness": baseline["slenderness"],
+                },
+                "after": {
+                    "overhang_area": best_metrics["overhang_area"],
+                    "front_overhang_area": best_metrics["front_overhang_area"],
+                    "bed_contact": best_metrics["bed_contact"],
+                    "height": best_metrics["height"],
+                    "slenderness": best_metrics["slenderness"],
+                },
+            })
+
+        # Write updated 3D/3dmodel.model transforms if any rotation was applied
+        if transforms_to_patch:
+            patched_root = _patch_build_item_transforms(
+                root_raw.decode("utf-8-sig"), transforms_to_patch
+            ).encode("utf-8")
+            tmp_path = archive_path.with_name(archive_path.name + ".orient.tmp")
+            with zipfile.ZipFile(tmp_path, "w") as zout:
+                for info in zin.infolist():
+                    zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    zi.compress_type = info.compress_type
+                    zi.external_attr = info.external_attr
+                    zi.create_system = info.create_system
+                    zi.comment = info.comment
+                    if info.filename == geometry.ROOT_MODEL:
+                        zout.writestr(zi, patched_root)
+                    elif info.is_dir():
+                        zout.writestr(zi, b"")
+                    else:
+                        with zin.open(info) as s_fh, zout.open(zi, "w", force_zip64=info.file_size > 0x7FFFFFFF) as d_fh:
+                            shutil.copyfileobj(s_fh, d_fh, 1024 * 1024)
+            with zipfile.ZipFile(tmp_path) as zcheck:
+                bad = zcheck.testzip()
+                if bad is not None:
+                    tmp_path.unlink(missing_ok=True)
+                    raise OptimizerError(f"Rotated archive validation failed on {bad}")
+            os.replace(tmp_path, archive_path)
+
+    return {
+        "goal": goal,
+        "applied": bool(transforms_to_patch),
+        "applied_count": len(transforms_to_patch),
+        "recommended_count": sum(1 for p in results_list if p["recommended"]),
+        "skipped_manual_supports": bool(apply_rotation and has_manual_supports and any_recommended),
+        "parts": results_list,
+    }
+
+
 def optimize_bytes(
     filename: str,
     data,
@@ -618,6 +1107,8 @@ def optimize_bytes(
     analyze_geometry: bool,
     paint_config_json: str = "",
     paint_grid=None,
+    auto_orient: bool = False,
+    orient_goal: str = "hide_front",
 ):
     safe_name = Path(filename).name or "project.3mf"
     if safe_name.lower().endswith(".gcode.3mf"):
@@ -662,8 +1153,35 @@ def optimize_bytes(
             )
 
         paint_report = None
+        orient_report = None
         visual_source = src
         used_filaments = list(result.inspection.used_filaments)
+        parts_list = list(result.parts)
+
+        # Orientation analysis (always runs when geometry analysis is enabled) + optional auto-rotate
+        if analyze_geometry:
+            orient_target = result.output if (result.output and result.output.is_file()) else src
+            name_map = {str(p.object_id): str(p.name) for p in parts_list}
+            has_manual_sup = bool(
+                result.inspection.painted_supports or result.inspection.support_enforcers
+            )
+            bed_slinger = "A1" in result.inspection.printer.upper() or "N1" in result.inspection.printer.upper()
+            try:
+                orient_report = _analyze_and_orient_archive(
+                    orient_target,
+                    model_names=name_map,
+                    goal=str(orient_goal or "hide_front"),
+                    apply_rotation=bool(auto_orient and not dry_run and result.output is not None),
+                    has_manual_supports=has_manual_sup,
+                    bed_slinger=bed_slinger,
+                )
+                if orient_report and orient_report.get("applied") and result.output:
+                    visual_source = result.output
+                    with zipfile.ZipFile(result.output) as zf_new:
+                        geo_new = geometry.analyze(zf_new, name_map)
+                        parts_list = list(geo_new.parts)
+            except Exception:
+                orient_report = None
 
         if paint_config_json:
             pconf = json.loads(paint_config_json)
@@ -707,7 +1225,7 @@ def optimize_bytes(
             out_bytes = result.output.read_bytes()
             out_name = result.output.name
 
-        visuals = _extract_visuals(visual_source, used_filaments, result.parts)
+        visuals = _extract_visuals(visual_source, used_filaments, parts_list)
         payload = to_dict(result)
         payload["source"] = safe_name
         payload["output"] = out_name
@@ -724,6 +1242,7 @@ def optimize_bytes(
                 "markdown": to_markdown(result, verbose=False),
                 "visuals": visuals,
                 "paint": paint_report,
+                "orientation": orient_report,
                 "result": payload,
             }),
             out_bytes,
@@ -1095,7 +1614,9 @@ async function runOptimize(pyodide, id, filename, uint8Data, options = {}, paint
     Boolean(options.dryRun),
     options.analyzeGeometry !== false,
     paintJson,
-    paintGrid
+    paintGrid,
+    Boolean(options.autoOrient),
+    String(options.orientGoal || "hide_front")
   );
   try {
     const jsonText = tupleProxy.get(0);
