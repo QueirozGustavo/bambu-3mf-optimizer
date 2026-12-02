@@ -63,11 +63,54 @@ def test_worker_bridge_sample_and_optimize():
     assert any("tip-over" in w for w in payload["result"]["warnings"])
     assert "| Setting | Before | After | Reason |" in payload["markdown"]
 
+    # Plate preview thumbnail + AMS filament swatches
+    visuals = payload["visuals"]
+    assert len(visuals["plates"]) == 1
+    assert visuals["plates"][0]["label"] == "Plate 1"
+    assert visuals["plates"][0]["data_url"].startswith("data:image/png;base64,")
+    assert len(visuals["filaments"]) == 2
+    assert visuals["filaments"][0]["color"] == "#00AE42"
+    assert visuals["filaments"][0]["used"] is True
+    assert visuals["filaments"][1]["color"] == "#F4EFE6"
+    assert visuals["filaments"][1]["used"] is False
+
     with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
         assert zf.testzip() is None
         cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
         assert cfg["sparse_infill_pattern"] == "gyroid"
         assert cfg["support_type"] == "tree(auto)"
+
+
+def test_worker_bridge_multiplate_and_filament_colors():
+    bridge = _load_worker_bridge()
+    png = bridge["_make_sample_plate_png"](32)
+    settings = {
+        "printer_model": "Bambu Lab A1",
+        "filament_type": ["PLA", "PETG", "PLA"],
+        "filament_colour": ["#ff00aa80", "#fff", "invalid"],
+        "filament_settings_id": ["Slot 1", "Slot 2", "Slot 3"],
+        "layer_height": "0.2",
+        "sparse_infill_pattern": "gyroid",
+        "different_settings_to_system": ["", "", ""],
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Metadata/project_settings.config", json.dumps(settings))
+        zf.writestr("Metadata/plate_10.png", png)
+        zf.writestr("Metadata/plate_2.png", png)
+        zf.writestr("Metadata/plate_1.png", png)
+        zf.writestr("Metadata/pick_1.png", png)  # Bambu hit-test map, must be ignored
+
+    json_text, _ = bridge["optimize_bytes"]("multi.3mf", buf.getvalue(), False, True, False)
+    payload = json.loads(json_text)
+    assert payload["status"] == "ok"
+
+    plates = payload["visuals"]["plates"]
+    assert [p["label"] for p in plates] == ["Plate 1", "Plate 2", "Plate 10"]
+
+    filaments = payload["visuals"]["filaments"]
+    assert [f["color"] for f in filaments] == ["#FF00AA", "#FFFFFF", None]
+    assert [f["slot"] for f in filaments] == [1, 2, 3]
 
 
 def test_worker_bridge_dry_run_and_edge_cases():
