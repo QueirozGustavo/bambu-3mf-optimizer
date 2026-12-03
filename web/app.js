@@ -9,7 +9,7 @@ import {
   t,
   translateMaterialIssue,
 } from "./i18n.js";
-import { buildPricingPanel } from "./pricing.js";
+import { buildCostsSheet, buildPricingPanel } from "./pricing.js";
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
@@ -981,7 +981,7 @@ function renderResultCard(payload, outBuffer, record = true) {
   };
   latestPricingContext = pricingCtx;
   renderStandalonePricing();
-  card.append(buildPricingPanel({ ...pricingCtx, t, getLang }));
+  card.append(buildPricingPanel({ ...pricingCtx, t, getLang, onOpenSheet: () => switchView("costs") }));
 
   // NEW: AMS Material Compatibility Matrix
   if (matRep && (matRep.slots || []).length > 0) {
@@ -1741,7 +1741,12 @@ if (resultFilter) {
   resultFilter.addEventListener("input", applyResultFilter);
 }
 
+const viewOptimizer = document.getElementById("view-optimizer");
+const viewCostsSheet = document.getElementById("view-costs-sheet");
+const costsSheetMount = document.getElementById("costs-sheet-mount");
 const standalonePricingMount = document.getElementById("standalone-pricing-mount");
+
+let activeView = "optimizer";
 let latestPricingContext = {
   filename: "Peça 3D",
   inspection: { printer: "Bambu Lab A1", material: "PLA" },
@@ -1756,8 +1761,55 @@ function renderStandalonePricing() {
       ...latestPricingContext,
       t,
       getLang,
+      onOpenSheet: () => switchView("costs"),
     })
   );
+}
+
+function renderCostsSheet() {
+  if (!costsSheetMount) return;
+  costsSheetMount.replaceChildren(
+    buildCostsSheet({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onChange: () => {
+        renderStandalonePricing();
+        if (renderedResults.length > 0) {
+          rerenderAllCards();
+        }
+      },
+    })
+  );
+}
+
+function switchView(view) {
+  activeView = view === "costs" ? "costs" : "optimizer";
+  if (viewOptimizer) viewOptimizer.hidden = activeView !== "optimizer";
+  if (viewCostsSheet) viewCostsSheet.hidden = activeView !== "costs";
+  if (activeView === "costs") {
+    renderCostsSheet();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
+    const isSheetLink = item.getAttribute("data-open-sheet") === "true";
+    if (activeView === "costs") {
+      item.classList.toggle("is-active", isSheetLink);
+    } else if (isSheetLink) {
+      item.classList.remove("is-active");
+    }
+  }
+}
+
+for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
+  navItem.addEventListener("click", (e) => {
+    if (navItem.getAttribute("data-open-sheet") === "true") {
+      e.preventDefault();
+      switchView("costs");
+    } else if (activeView === "costs") {
+      switchView("optimizer");
+    }
+  });
 }
 
 for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
@@ -1766,6 +1818,9 @@ for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
     if (next && next !== getLang()) {
       setLang(next);
       renderStandalonePricing();
+      if (activeView === "costs") {
+        renderCostsSheet();
+      }
       if (renderedResults.length > 0) {
         rerenderAllCards();
       } else {
