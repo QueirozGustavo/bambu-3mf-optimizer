@@ -27,7 +27,7 @@ def to_markdown(result: Result, verbose: bool = False) -> str:
     if verbose:
         lines.append("")
         lines.append(
-            f"Printer: {insp.printer} | Material: {insp.material} ({', '.join(insp.filament_types)}) | "
+            f"Profile: {result.profile} | Printer: {insp.printer} | Material: {insp.material} ({', '.join(insp.filament_types)}) | "
             f"Layer: {insp.layer_height:g} mm | Objects: {insp.object_count} | AMS colours used: {insp.ams_colors} | "
             f"Supports: {'on' if insp.support_enabled else 'off'}"
         )
@@ -56,6 +56,7 @@ def to_dict(result: Result) -> dict:
         "source": str(result.source),
         "output": str(result.output) if result.output else None,
         "dry_run": result.dry_run,
+        "profile": result.profile,
         "inspection": {
             "printer": insp.printer,
             "filament_types": insp.filament_types,

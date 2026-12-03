@@ -420,6 +420,18 @@ function showProgress(visible, text = "") {
   }
 }
 
+const PROFILE_LABELS = {
+  quality: "Quality",
+  balanced: "Balanced",
+  speed: "Speed / Time",
+  strength: "Strength",
+};
+
+function selectedProfile() {
+  const checked = document.querySelector('input[name="print-profile"]:checked');
+  return (checked && checked.value) || "quality";
+}
+
 function currentOptions() {
   return {
     preserveManual: optPreserveManual.checked,
@@ -427,6 +439,7 @@ function currentOptions() {
     dryRun: optDryRun.checked,
     autoOrient: Boolean(optAutoOrient && optAutoOrient.checked),
     orientGoal: (optOrientGoal && optOrientGoal.value) || "hide_front",
+    profile: selectedProfile(),
   };
 }
 
@@ -685,6 +698,11 @@ function renderResultCard(payload, outBuffer) {
     );
   } else {
     subline.append(el("span", "status-tag status-tag--neutral", "Already optimal"));
+  }
+
+  if (res.profile) {
+    const label = PROFILE_LABELS[res.profile] || res.profile;
+    subline.append(el("span", "status-tag status-tag--neutral", `Focus: ${label}`));
   }
 
   const paint = payload.paint;

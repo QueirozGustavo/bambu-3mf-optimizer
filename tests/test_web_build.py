@@ -38,6 +38,8 @@ def test_build_pages_outputs_complete_bundle(tmp_path: Path):
         "styles.css",
         "app.js",
         "worker.js",
+        "assets/logo.png",
+        "assets/logo-mark.png",
         ".nojekyll",
         "python/bambu3mf_optimizer/__init__.py",
         "python/bambu3mf_optimizer/geometry.py",
@@ -400,3 +402,31 @@ def test_worker_bridge_orientation_hides_front_overhangs_and_respects_manual_sup
     skip_payload = json.loads(skip_json)
     assert skip_payload["orientation"]["applied"] is False
     assert skip_payload["orientation"]["skipped_manual_supports"] is True
+
+
+def test_worker_bridge_print_profiles():
+    bridge = _load_worker_bridge()
+    sample_bytes = bridge["make_sample_3mf"]()
+
+    speed_json, speed_bytes = bridge["optimize_bytes"](
+        "sample_a1_tower.3mf", sample_bytes, False, False, False, "", None, False, "hide_front", "speed"
+    )
+    speed_payload = json.loads(speed_json)
+    assert speed_payload["status"] == "ok"
+    assert speed_payload["result"]["profile"] == "speed"
+    with zipfile.ZipFile(io.BytesIO(speed_bytes)) as zf:
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+        assert cfg["outer_wall_speed"] == "160"
+        assert cfg["travel_speed"] == "550"
+        assert cfg["sparse_infill_pattern"] == "gyroid"
+
+    strength_json, strength_bytes = bridge["optimize_bytes"](
+        "sample_a1_tower.3mf", sample_bytes, False, False, False, "", None, False, "hide_front", "strength"
+    )
+    strength_payload = json.loads(strength_json)
+    assert strength_payload["result"]["profile"] == "strength"
+    with zipfile.ZipFile(io.BytesIO(strength_bytes)) as zf:
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+        assert cfg["wall_loops"] == "4"
+        assert cfg["sparse_infill_density"] == "25%"
+

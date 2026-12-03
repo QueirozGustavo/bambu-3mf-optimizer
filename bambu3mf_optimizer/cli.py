@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .optimizer import NotBambuProject, OptimizerError, is_candidate, output_path_for, process_file
+from .optimizer import PROFILES, NotBambuProject, OptimizerError, is_candidate, output_path_for, process_file
 from .report import to_json, to_markdown
 
 
@@ -41,7 +41,7 @@ def _run(files: list[Path], args) -> tuple[list, int]:
         try:
             results.append(
                 process_file(f, preserve_manual=args.preserve_manual_supports, dry_run=args.dry_run,
-                             analyze_geometry=not args.no_geometry)
+                             analyze_geometry=not args.no_geometry, profile=args.profile)
             )
         except NotBambuProject as exc:
             print(f"SKIP: {exc}", file=sys.stderr)
@@ -86,6 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("paths", nargs="+", help=".3mf files and/or folders")
     parser.add_argument("-r", "--recursive", action="store_true", help="recurse into sub-folders")
+    parser.add_argument(
+        "-p",
+        "--profile",
+        choices=list(PROFILES.keys()),
+        default="quality",
+        help="print focus profile (default: quality); every profile keeps core bed-slinger safety guardrails",
+    )
     parser.add_argument("--preserve-manual-supports", action="store_true",
                         help="keep tree(manual) when the project uses manual support painting")
     parser.add_argument("--dry-run", action="store_true", help="analyse and report without writing files")
