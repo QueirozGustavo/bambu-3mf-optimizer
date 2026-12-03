@@ -3,6 +3,8 @@
  * Auto-fills weight, print time, material, and printer wattage from the .3mf file.
  */
 
+import { buildWhatsAppUrl, listCustomers, saveCustomer, saveOrder } from "./db.js";
+
 const STUDIO_STORAGE_KEY = "sdm3d_pricing_prefs_v1";
 
 export const MATERIAL_PRICES_BRL = {
@@ -176,7 +178,7 @@ function el(tag, className, text) {
   return node;
 }
 
-export function buildPricingPanel({ filename, inspection, estimates, profile, t, getLang, onOpenSheet }) {
+export function buildPricingPanel({ filename, inspection, estimates, profile, t, getLang, onOpenSheet, onOpenCrm }) {
   const lang = getLang();
   const saved = loadSavedPrefs();
   const savedMatPrices = (saved && saved.materialPrices) || {};
@@ -443,13 +445,91 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
   lowerRow.append(breakdownBox, decisionBox);
   body.append(lowerRow);
 
-  // Client WhatsApp Quote Generator
+  // Client WhatsApp Quote Generator + Save to Database
   const quoteBox = el("div", "pricing-quote-box");
   const quoteHead = el("div", "pricing-quote-head");
   quoteHead.append(el("strong", "", t("priceQuoteTitle")));
-  const copyWaBtn = el("button", "btn btn-primary btn-sm", t("priceCopyWa"));
+
+  const quoteActions = el("div", "pricing-quote-actions");
+  const saveDbBtn = el("button", "btn btn-primary btn-sm", t("priceSaveOrderBtn"));
+  saveDbBtn.type = "button";
+  const sendWaLink = document.createElement("a");
+  sendWaLink.className = "btn btn-secondary btn-sm";
+  sendWaLink.target = "_blank";
+  sendWaLink.rel = "noopener noreferrer";
+  sendWaLink.textContent = t("priceSendWaBtn");
+  const copyWaBtn = el("button", "btn btn-ghost btn-sm", t("priceCopyWa"));
   copyWaBtn.type = "button";
-  quoteHead.append(copyWaBtn);
+  quoteActions.append(saveDbBtn, sendWaLink, copyWaBtn);
+  quoteHead.append(quoteActions);
+
+  // Customer picker row (loaded from IndexedDB) + quick new customer inline fields
+  const clientRow = el("div", "quote-client-bar");
+  const clientSelWrap = el("label", "pricing-field");
+  clientSelWrap.append(el("span", "pricing-field-label", t("priceSelectClient")));
+  const clientSel = document.createElement("select");
+  clientSel.className = "pricing-input";
+  clientSelWrap.append(clientSel);
+
+  const quickNameWrap = el("label", "pricing-field");
+  quickNameWrap.hidden = true;
+  quickNameWrap.append(el("span", "pricing-field-label", t("crmFieldName")));
+  const quickNameInp = document.createElement("input");
+  quickNameInp.type = "text";
+  quickNameInp.className = "pricing-input";
+  quickNameInp.placeholder = "Ex: Maria Souza";
+  quickNameWrap.append(quickNameInp);
+
+  const quickWaWrap = el("label", "pricing-field");
+  quickWaWrap.hidden = true;
+  quickWaWrap.append(el("span", "pricing-field-label", t("crmFieldWhatsapp")));
+  const quickWaInp = document.createElement("input");
+  quickWaInp.type = "text";
+  quickWaInp.className = "pricing-input";
+  quickWaInp.placeholder = "(11) 99999-9999";
+  quickWaWrap.append(quickWaInp);
+
+  const saveStatusRow = el("div", "quote-save-status");
+  saveStatusRow.hidden = true;
+
+  let loadedCustomers = [];
+  async function populateClients(selectId = "") {
+    try {
+      loadedCustomers = await listCustomers();
+    } catch {
+      loadedCustomers = [];
+    }
+    clientSel.replaceChildren();
+    const walkOpt = document.createElement("option");
+    walkOpt.value = "";
+    walkOpt.textContent = t("priceWalkInClient");
+    clientSel.append(walkOpt);
+    for (const c of loadedCustomers) {
+      const opt = document.createElement("option");
+      opt.value = c.id;
+      opt.textContent = c.whatsapp ? `${c.name} (${c.whatsapp})` : c.name;
+      clientSel.append(opt);
+    }
+    const newOpt = document.createElement("option");
+    newOpt.value = "__new__";
+    newOpt.textContent = t("priceQuickNewClient");
+    clientSel.append(newOpt);
+    if (selectId) clientSel.value = selectId;
+    const isNew = clientSel.value === "__new__";
+    quickNameWrap.hidden = !isNew;
+    quickWaWrap.hidden = !isNew;
+    updateWaHref();
+  }
+
+  clientSel.addEventListener("change", () => {
+    const isNew = clientSel.value === "__new__";
+    quickNameWrap.hidden = !isNew;
+    quickWaWrap.hidden = !isNew;
+    updateWaHref();
+  });
+  quickWaInp.addEventListener("input", () => updateWaHref());
+
+  clientRow.append(clientSelWrap, quickNameWrap, quickWaWrap);
 
   const quoteInputs = el("div", "pricing-quote-inputs");
   const qDescWrap = el("label", "pricing-field");
@@ -496,10 +576,22 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
 
   quoteInputs.append(qDescWrap, qQtyWrap, qLeadWrap, qChanWrap);
   const quotePreview = el("pre", "pricing-quote-preview");
-  quoteBox.append(quoteHead, quoteInputs, quotePreview);
+  quoteBox.append(quoteHead, clientRow, quoteInputs, saveStatusRow, quotePreview);
   body.append(quoteBox);
 
   let latestQuoteText = "";
+  let latestCalcSummary = null;
+
+  function activeCustomerPhone() {
+    if (clientSel.value === "__new__") return quickWaInp.value.trim();
+    const found = loadedCustomers.find((c) => c.id === clientSel.value);
+    return (found && found.whatsapp) || "";
+  }
+
+  function updateWaHref() {
+    sendWaLink.href = buildWhatsAppUrl(activeCustomerPhone(), latestQuoteText);
+  }
+
   copyWaBtn.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(latestQuoteText);
@@ -511,6 +603,69 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
       copyWaBtn.textContent = t("btnCopyFailed");
     }
   });
+
+  saveDbBtn.addEventListener("click", async () => {
+    if (!latestCalcSummary) return;
+    let customerId = clientSel.value;
+    let customerName = t("priceWalkInClient");
+    let customerWhatsapp = "";
+
+    if (customerId === "__new__") {
+      const newName = quickNameInp.value.trim();
+      if (!newName) {
+        quickNameInp.focus();
+        return;
+      }
+      const created = await saveCustomer({
+        name: newName,
+        whatsapp: quickWaInp.value.trim(),
+      });
+      customerId = created.id;
+      customerName = created.name;
+      customerWhatsapp = created.whatsapp;
+      quickNameInp.value = "";
+      quickWaInp.value = "";
+      await populateClients(created.id);
+    } else if (customerId) {
+      const found = loadedCustomers.find((c) => c.id === customerId);
+      if (found) {
+        customerName = found.name;
+        customerWhatsapp = found.whatsapp || "";
+      }
+    }
+
+    await saveOrder({
+      customerId,
+      customerName,
+      customerWhatsapp,
+      filename: String(filename || ""),
+      description: state.quoteDesc || cleanName,
+      material: state.material,
+      weightG: state.weightG,
+      hours: latestCalcSummary.totalHours,
+      qty: latestCalcSummary.qty,
+      channel: state.quoteChannel,
+      costUnit: latestCalcSummary.costUnit,
+      priceUnit: latestCalcSummary.priceUnit,
+      total: latestCalcSummary.total,
+      profitTotal: latestCalcSummary.profitTotal,
+      status: "quote",
+      leadTime: state.quoteLead,
+      quoteText: latestQuoteText,
+    });
+
+    saveStatusRow.replaceChildren();
+    saveStatusRow.append(el("span", "status-tag status-tag--ok", t("priceOrderSaved")));
+    if (typeof onOpenCrm === "function") {
+      const viewBtn = el("button", "parts-mini-link", t("priceViewOrdersBtn"));
+      viewBtn.type = "button";
+      viewBtn.addEventListener("click", () => onOpenCrm());
+      saveStatusRow.append(viewBtn);
+    }
+    saveStatusRow.hidden = false;
+  });
+
+  populateClients();
 
   function recalc() {
     const totalHours = Math.max(0, (Number(state.hoursPart) || 0) + (Number(state.minsPart) || 0) / 60);
@@ -628,14 +783,23 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
 
     // WhatsApp Quote Preview
     const qCh = res.channels.find((c) => c.id === state.quoteChannel) || direct;
+    const qtySafe = Math.max(1, Number(state.quoteQty) || 1);
     const unitPrice = qCh.activePrice;
-    const totalQuote = unitPrice * Math.max(1, Number(state.quoteQty) || 1);
+    const totalQuote = unitPrice * qtySafe;
+    latestCalcSummary = {
+      totalHours,
+      qty: qtySafe,
+      costUnit: res.costPerPiece,
+      priceUnit: unitPrice,
+      total: totalQuote,
+      profitTotal: qCh.profit * qtySafe,
+    };
     if (lang === "pt") {
       latestQuoteText = [
         `*Orçamento — Sala de Máquinas 3D*`,
         `Peça: ${state.quoteDesc || cleanName}`,
         `Material: ${state.material}`,
-        `Quantidade: ${state.quoteQty} un.`,
+        `Quantidade: ${qtySafe} un.`,
         `Preço unitário: ${fmtBRL(unitPrice, "pt")}`,
         `Total: *${fmtBRL(totalQuote, "pt")}*`,
         state.quoteLead ? `Prazo de entrega: ${state.quoteLead}` : null,
@@ -648,7 +812,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
         `*Quote — Sala de Máquinas 3D*`,
         `Part: ${state.quoteDesc || cleanName}`,
         `Material: ${state.material}`,
-        `Quantity: ${state.quoteQty}`,
+        `Quantity: ${qtySafe}`,
         `Unit price: ${fmtBRL(unitPrice, "en")}`,
         `Total: *${fmtBRL(totalQuote, "en")}*`,
         state.quoteLead ? `Lead time: ${state.quoteLead}` : null,
@@ -658,6 +822,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
         .join("\n");
     }
     quotePreview.textContent = latestQuoteText;
+    updateWaHref();
   }
 
   recalc();

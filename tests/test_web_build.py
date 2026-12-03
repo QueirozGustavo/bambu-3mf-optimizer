@@ -39,6 +39,8 @@ def test_build_pages_outputs_complete_bundle(tmp_path: Path):
         "app.js",
         "i18n.js",
         "pricing.js",
+        "db.js",
+        "crm.js",
         "worker.js",
         "assets/logo.png",
         "assets/logo-mark.png",
