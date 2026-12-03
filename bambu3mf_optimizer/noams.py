@@ -19,8 +19,10 @@ import io
 import json
 import math
 import re
+import struct
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -549,6 +551,8 @@ def split_by_color(source_bytes: bytes, source_filename: str = "model.3mf") -> l
                 else:
                     zout.writestr(zi, raw)
 
+        out_bytes = buf.getvalue()
+        preview_png, dims = render_split_preview_png(out_bytes, hex_color=col)
         outputs.append({
             "slot": slot,
             "color": col,
@@ -556,7 +560,280 @@ def split_by_color(source_bytes: bytes, source_filename: str = "model.3mf") -> l
             "part_count": len(items),
             "part_names": [obj_names.get(oid, oid) for oid, _ in items],
             "filename": out_name,
-            "bytes": buf.getvalue(),
+            "dims": dims,
+            "preview_png": preview_png,
+            "bytes": out_bytes,
         })
 
     return outputs
+
+
+def _hex_to_rgb(hex_color: str | None) -> tuple[int, int, int]:
+    norm = _norm_hex(hex_color)
+    if not norm:
+        return (28, 95, 103)  # Sala de Máquinas 3D petrol teal fallback
+    return (int(norm[1:3], 16), int(norm[3:5], 16), int(norm[5:7], 16))
+
+
+def _encode_png_rgb(width: int, height: int, rgb: bytearray) -> bytes:
+    """Encode a flat RGB bytearray into a valid PNG using Python stdlib only."""
+    def _chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    stride = width * 3
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)  # filter type 0 (None)
+        start = y * stride
+        raw.extend(rgb[start:start + stride])
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(bytes(raw), level=6))
+        + _chunk(b"IEND", b"")
+    )
+
+
+def _raster_tri(
+    buf: bytearray,
+    width: int,
+    height: int,
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    color: tuple[int, int, int],
+) -> None:
+    x0, y0 = p0
+    x1, y1 = p1
+    x2, y2 = p2
+    min_x = max(0, int(math.floor(min(x0, x1, x2))))
+    max_x = min(width - 1, int(math.ceil(max(x0, x1, x2))))
+    min_y = max(0, int(math.floor(min(y0, y1, y2))))
+    max_y = min(height - 1, int(math.ceil(max(y0, y1, y2))))
+    if min_x > max_x or min_y > max_y:
+        return
+
+    denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    if abs(denom) < 1e-6:
+        return
+    inv_d = 1.0 / denom
+    r, g, b = color
+
+    for py in range(min_y, max_y + 1):
+        yc = py + 0.5
+        row_off = py * width * 3
+        for px in range(min_x, max_x + 1):
+            xc = px + 0.5
+            w0 = ((y1 - y2) * (xc - x2) + (x2 - x1) * (yc - y2)) * inv_d
+            if w0 < -1e-4:
+                continue
+            w1 = ((y2 - y0) * (xc - x2) + (x0 - x2) * (yc - y2)) * inv_d
+            if w1 < -1e-4 or w0 + w1 > 1.0001:
+                continue
+            idx = row_off + px * 3
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+
+
+def render_split_preview_png(
+    archive_bytes: bytes,
+    hex_color: str | None = None,
+    width: int = 240,
+    height: int = 180,
+) -> tuple[bytes, dict[str, float]]:
+    """Render a clean isometric 3D preview PNG of the build items in a split 3MF."""
+    base_r, base_g, base_b = _hex_to_rgb(hex_color)
+    # Prevent pure-white filaments from disappearing against the light studio backdrop
+    if base_r > 235 and base_g > 235 and base_b > 235:
+        base_r, base_g, base_b = 224, 228, 230
+
+    # Background: architectural alabaster (#F1F5F5)
+    buf = bytearray([241, 245, 245] * (width * height))
+
+    tris_world: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]] = []
+    xmin = ymin = zmin = math.inf
+    xmax = ymax = zmax = -math.inf
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+            names = set(zf.namelist())
+            if ROOT_MODEL not in names:
+                return _encode_png_rgb(width, height, buf), {"x": 0.0, "y": 0.0, "z": 0.0}
+
+            cache: dict[str, dict[str, dict[str, Any]]] = {}
+
+            def get_objs(path: str) -> dict[str, dict[str, Any]]:
+                norm = path.lstrip("/")
+                if norm in cache:
+                    return cache[norm]
+                objs: dict[str, dict[str, Any]] = {}
+                if norm not in names:
+                    cache[norm] = objs
+                    return objs
+                cur = None
+                with zf.open(norm) as fh:
+                    for event, elem in ET.iterparse(fh, events=("start", "end")):
+                        tag = elem.tag.rsplit("}", 1)[-1]
+                        if event == "start" and tag == "object":
+                            cur = {"id": elem.get("id", ""), "verts": [], "tris": [], "comps": []}
+                            continue
+                        if event != "end":
+                            continue
+                        if tag == "vertex" and cur is not None:
+                            cur["verts"].append((
+                                float(elem.get("x", 0)),
+                                float(elem.get("y", 0)),
+                                float(elem.get("z", 0)),
+                            ))
+                        elif tag == "triangle" and cur is not None:
+                            if len(cur["tris"]) < 3000:
+                                try:
+                                    cur["tris"].append((
+                                        int(elem.get("v1", 0)),
+                                        int(elem.get("v2", 0)),
+                                        int(elem.get("v3", 0)),
+                                    ))
+                                except ValueError:
+                                    pass
+                        elif tag == "component" and cur is not None:
+                            cpath = elem.get(f"{{{geometry.PROD_NS}}}path") or norm
+                            cur["comps"].append((
+                                cpath.lstrip("/"),
+                                elem.get("objectid", ""),
+                                geometry.parse_transform(elem.get("transform")),
+                            ))
+                        elif tag == "object" and cur is not None:
+                            objs[cur["id"]] = cur
+                            cur = None
+                        elif tag in ("vertices", "triangles"):
+                            elem.clear()
+                cache[norm] = objs
+                return objs
+
+            build_items: list[tuple[str, geometry.Transform]] = []
+            with zf.open(ROOT_MODEL) as fh:
+                for _, elem in ET.iterparse(fh, events=("end",)):
+                    if elem.tag.rsplit("}", 1)[-1] == "item" and elem.get("printable", "1") != "0":
+                        build_items.append((
+                            elem.get("objectid", ""),
+                            geometry.parse_transform(elem.get("transform")),
+                        ))
+
+            def walk(mpath: str, oid: str, tf: geometry.Transform, depth: int = 0):
+                obj = get_objs(mpath).get(oid)
+                if not obj or depth > 16:
+                    return
+                if obj["verts"]:
+                    yield obj, tf
+                for cpath, cid, ctf in obj["comps"]:
+                    yield from walk(cpath, cid, geometry.compose(ctf, tf), depth + 1)
+
+            for oid, tf in build_items:
+                for obj, mtf in walk(ROOT_MODEL, oid, tf):
+                    wverts = [
+                        (
+                            x * mtf[0] + y * mtf[3] + z * mtf[6] + mtf[9],
+                            x * mtf[1] + y * mtf[4] + z * mtf[7] + mtf[10],
+                            x * mtf[2] + y * mtf[5] + z * mtf[8] + mtf[11],
+                        )
+                        for x, y, z in obj["verts"]
+                    ]
+                    for wx, wy, wz in wverts:
+                        xmin, xmax = min(xmin, wx), max(xmax, wx)
+                        ymin, ymax = min(ymin, wy), max(ymax, wy)
+                        zmin, zmax = min(zmin, wz), max(zmax, wz)
+                    n_v = len(wverts)
+                    for v1, v2, v3 in obj["tris"]:
+                        if v1 < n_v and v2 < n_v and v3 < n_v:
+                            tris_world.append((wverts[v1], wverts[v2], wverts[v3]))
+                            if len(tris_world) >= 3500:
+                                break
+    except Exception:
+        return _encode_png_rgb(width, height, buf), {"x": 0.0, "y": 0.0, "z": 0.0}
+
+    if not tris_world or xmin is math.inf:
+        return _encode_png_rgb(width, height, buf), {"x": 0.0, "y": 0.0, "z": 0.0}
+
+    dims = {
+        "x": round(xmax - xmin, 1),
+        "y": round(ymax - ymin, 1),
+        "z": round(zmax - zmin, 1),
+    }
+
+    cx = 0.5 * (xmin + xmax)
+    cy = 0.5 * (ymin + ymax)
+    cz = 0.5 * (zmin + zmax)
+
+    def iso(x: float, y: float, z: float) -> tuple[float, float]:
+        rx, ry, rz = x - cx, y - cy, z - cz
+        return ((rx - ry) * 0.8660254, (rx + ry) * 0.48 - rz * 0.92)
+
+    # Fit bounding box + subtle base plate into canvas
+    pad_xy = max(dims["x"], dims["y"], 10.0) * 0.22
+    plate_corners = [
+        (xmin - pad_xy, ymin - pad_xy, zmin),
+        (xmax + pad_xy, ymin - pad_xy, zmin),
+        (xmax + pad_xy, ymax + pad_xy, zmin),
+        (xmin - pad_xy, ymax + pad_xy, zmin),
+    ]
+    all_pts = [iso(px, py, pz) for px, py, pz in plate_corners]
+    for a, b, c in tris_world:
+        all_pts.append(iso(*a))
+        all_pts.append(iso(*b))
+        all_pts.append(iso(*c))
+
+    umin = min(p[0] for p in all_pts)
+    umax = max(p[0] for p in all_pts)
+    vmin = min(p[1] for p in all_pts)
+    vmax = max(p[1] for p in all_pts)
+    span_u = max(umax - umin, 1e-3)
+    span_v = max(vmax - vmin, 1e-3)
+    scale = min((width - 28.0) / span_u, (height - 24.0) / span_v)
+    ox = width * 0.5 - 0.5 * (umin + umax) * scale
+    oy = height * 0.5 - 0.5 * (vmin + vmax) * scale
+
+    def to_px(x: float, y: float, z: float) -> tuple[float, float]:
+        u, v = iso(x, y, z)
+        return (u * scale + ox, v * scale + oy)
+
+    # Draw subtle isometric build plate diamond underneath
+    p_px = [to_px(*pt) for pt in plate_corners]
+    plate_col = (224, 232, 232)
+    _raster_tri(buf, width, height, p_px[0], p_px[1], p_px[2], plate_col)
+    _raster_tri(buf, width, height, p_px[0], p_px[2], p_px[3], plate_col)
+
+    # Light direction (top-front-left)
+    lx, ly, lz = -0.45, -0.55, 0.70
+
+    # Sort triangles back-to-front by isometric depth (painter's algorithm)
+    scored = []
+    for a, b, c in tris_world:
+        depth = (a[0] + b[0] + c[0]) + (a[1] + b[1] + c[1]) + 0.35 * (a[2] + b[2] + c[2])
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if mag > 1e-8:
+            dot = abs((nx * lx + ny * ly + nz * lz) / mag)
+            shade = 0.42 + 0.58 * dot
+        else:
+            shade = 0.72
+        col = (
+            min(255, int(base_r * shade)),
+            min(255, int(base_g * shade)),
+            min(255, int(base_b * shade)),
+        )
+        scored.append((depth, to_px(*a), to_px(*b), to_px(*c), col))
+
+    scored.sort(key=lambda item: item[0])
+    for _, p0, p1, p2, col in scored:
+        _raster_tri(buf, width, height, p0, p1, p2, col)
+
+    return _encode_png_rgb(width, height, buf), dims
+

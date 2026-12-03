@@ -1270,27 +1270,57 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename) {
         if (payload && payload.status === "ok" && Array.isArray(payload.files) && payload.files.length > 0) {
           filesOut.replaceChildren();
           const builtUrls = [];
+          const cardsGrid = el("div", "noams-cards-grid");
           for (const f of payload.files) {
             const bytes = b64ToUint8(f.b64);
             const url = URL.createObjectURL(new Blob([bytes], { type: "model/3mf" }));
             downloadables.push({ filename: f.filename, url });
             builtUrls.push({ filename: f.filename, url });
 
-            const row = el("div", "noams-file-row");
-            const left = el("div", "noams-file-info");
+            const cardEl = el("div", "noams-split-card");
+            if (f.preview_data_url) {
+              const prevBtn = el("button", "noams-preview-btn");
+              prevBtn.type = "button";
+              prevBtn.title = f.filename;
+              const img = document.createElement("img");
+              img.src = f.preview_data_url;
+              img.alt = f.filename;
+              prevBtn.append(img);
+              prevBtn.addEventListener("click", () =>
+                openPreviewModal(`Slot #${f.slot} · ${f.filename}`, f.preview_data_url)
+              );
+              cardEl.append(prevBtn);
+            }
+
+            const bodyEl = el("div", "noams-split-body");
+            const metaRow = el("div", "noams-file-info");
             const dot = el("span", f.color ? "ams-dot" : "ams-dot ams-dot--unknown");
             if (f.color) dot.style.backgroundColor = f.color;
-            left.append(
+            metaRow.append(
               dot,
-              el("strong", "noams-file-name", f.filename),
-              el("span", "part-tag", `${f.material} · ${t("noamsPartsCount", { n: f.part_count })}`)
+              el("span", "part-tag", `Slot #${f.slot} · ${f.material}`),
+              el("span", "part-tag", t("noamsPartsCount", { n: f.part_count }))
             );
-            const dlBtn = el("button", "btn btn-secondary btn-sm", t("btnDownload"));
+
+            const nameEl = el("div", "noams-file-name", f.filename);
+            nameEl.title = f.filename;
+            bodyEl.append(metaRow, nameEl);
+
+            if (f.dims && (f.dims.x || f.dims.y || f.dims.z)) {
+              bodyEl.append(
+                el("div", "noams-dims", `${f.dims.x} × ${f.dims.y} × ${f.dims.z} mm`)
+              );
+            }
+
+            const dlBtn = el("button", "btn btn-secondary btn-sm noams-card-dl", t("btnDownload"));
             dlBtn.type = "button";
             dlBtn.addEventListener("click", () => triggerDownload(url, f.filename));
-            row.append(left, dlBtn);
-            filesOut.append(row);
+            bodyEl.append(dlBtn);
+
+            cardEl.append(bodyEl);
+            cardsGrid.append(cardEl);
           }
+          filesOut.append(cardsGrid);
           if (builtUrls.length > 1) {
             const allBtn = el(
               "button",

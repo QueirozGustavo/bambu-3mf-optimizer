@@ -588,6 +588,10 @@ def test_noams_split_single_color_and_z_layer_swaps():
     split_payload = json.loads(bridge["noams_split_bytes"]("nameplate.3mf", src_bytes))
     assert split_payload["status"] == "ok"
     assert len(split_payload["files"]) == 2
+    assert parts[0]["preview_png"].startswith(b"\x89PNG\r\n\x1a\n")
+    assert split_payload["files"][0]["preview_data_url"].startswith("data:image/png;base64,")
+    assert split_payload["files"][0]["dims"]["x"] == 20.0
+    assert split_payload["files"][1]["dims"]["z"] == 2.0
     single_meta, single_out = bridge["noams_single_bytes"]("nameplate.3mf", src_bytes, 1)
     assert json.loads(single_meta)["filename"] == "nameplate_noams_1cor.3mf"
     assert len(single_out) > 100
