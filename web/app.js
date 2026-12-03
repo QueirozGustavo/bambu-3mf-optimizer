@@ -737,6 +737,13 @@ function renderResultCard(payload, outBuffer) {
     );
   }
 
+  const nozzle = res.nozzle_advice;
+  if (nozzle && nozzle.status === "change") {
+    subline.append(
+      el("span", "status-tag status-tag--warn", `Try ${nozzle.recommended_nozzle} mm nozzle`)
+    );
+  }
+
   if (payload.output_name && payload.filename) {
     subline.append(el("span", "", `from ${payload.filename}`));
   }
@@ -871,6 +878,11 @@ function renderResultCard(payload, outBuffer) {
     card.append(amsStrip);
   }
 
+  // Geometry & Nozzle Advisor
+  if (res.nozzle_advice) {
+    card.append(buildNozzlePanel(res.nozzle_advice));
+  }
+
   // Parts & Height Calculator
   const parts = visuals.parts || [];
   if (parts.length > 0) {
@@ -942,6 +954,44 @@ function renderResultCard(payload, outBuffer) {
   }
 
   resultsList.prepend(card);
+}
+
+function buildNozzlePanel(advice) {
+  const isChange = advice.status === "change";
+  const panel = el("div", `nozzle-panel${isChange ? " nozzle-panel--change" : ""}`);
+
+  const top = el("div", "nozzle-top");
+  const titleRow = el("div", "nozzle-title-row");
+  titleRow.append(el("span", "nozzle-label", "Geometry & Nozzle"));
+  for (const label of advice.detected_labels || []) {
+    titleRow.append(el("span", "part-tag", label));
+  }
+
+  const readoutText = isChange
+    ? `Nozzle: ${advice.current_nozzle} mm → ${advice.recommended_nozzle} mm`
+    : `Nozzle: ${advice.current_nozzle} mm · Optimal`;
+  const readout = el(
+    "span",
+    `nozzle-readout${isChange ? " nozzle-readout--change" : ""}`,
+    readoutText
+  );
+  top.append(titleRow, readout);
+  panel.append(top);
+
+  panel.append(el("p", "nozzle-headline", advice.headline));
+  if (advice.reason) {
+    panel.append(el("p", "nozzle-reason", advice.reason));
+  }
+
+  const tips = advice.tips || [];
+  if (tips.length > 0) {
+    const ul = el("ul", "nozzle-tips");
+    for (const tip of tips) {
+      ul.append(el("li", "", tip));
+    }
+    panel.append(ul);
+  }
+  return panel;
 }
 
 function buildPartsCalculator(parts) {
@@ -1049,6 +1099,9 @@ function buildPartsCalculator(parts) {
       const warnTag = el("span", "part-tag part-tag--warn", "Tall");
       warnTag.title = `Slenderness ${p.slenderness} — consider outer brim`;
       nameWrap.append(warnTag);
+    }
+    for (const feat of p.features || []) {
+      nameWrap.append(el("span", "part-tag", feat));
     }
     tdName.append(nameWrap);
 

@@ -1799,6 +1799,86 @@ main {
   color: var(--ink-secondary);
 }
 
+/* Geometry & Nozzle Advisor */
+.nozzle-panel {
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nozzle-panel--change {
+  background: linear-gradient(90deg, var(--accent-soft) 0%, var(--bg-surface) 65%);
+}
+
+.nozzle-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.nozzle-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.nozzle-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-tertiary);
+  margin-right: 2px;
+}
+
+.nozzle-readout {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+.nozzle-readout--change {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.nozzle-headline {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.nozzle-reason {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.nozzle-tips {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.nozzle-tips li + li {
+  margin-top: 3px;
+}
+
 /* Orientation Analysis Panel */
 .orient-panel {
   border-bottom: 1px solid var(--border-subtle);
@@ -2001,6 +2081,7 @@ main {
   .spec-strip,
   .plates-strip,
   .ams-strip,
+  .nozzle-panel,
   .parts-summary,
   .parts-controls,
   .parts-total-bar,

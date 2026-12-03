@@ -178,6 +178,9 @@ def _extract_visuals(src_path: Path, used_filaments: list[int], raw_parts: list)
             "tip_over_risk": bool(
                 part.height >= TALL_MIN_HEIGHT_MM and part.slenderness >= TALL_SLENDERNESS
             ),
+            "features": [
+                geometry.FEATURE_LABELS.get(f, f) for f in (getattr(part, "features", None) or [])
+            ],
         })
 
     return {"plates": plates, "filaments": filaments, "parts": parts}
