@@ -1304,6 +1304,7 @@ def noams_split_bytes(filename: str, data):
     items = noams.split_by_color(bytes(data), source_filename=safe_name)
     files = []
     for item in items:
+        preview_b64 = base64.b64encode(item["preview_png"]).decode("ascii") if item.get("preview_png") else ""
         files.append({
             "slot": item["slot"],
             "color": item["color"],
@@ -1311,6 +1312,8 @@ def noams_split_bytes(filename: str, data):
             "part_count": item["part_count"],
             "part_names": item["part_names"],
             "filename": item["filename"],
+            "dims": item.get("dims"),
+            "preview_data_url": ("data:image/png;base64," + preview_b64) if preview_b64 else "",
             "size": len(item["bytes"]),
             "b64": base64.b64encode(item["bytes"]).decode("ascii"),
         })
