@@ -176,7 +176,7 @@ function el(tag, className, text) {
   return node;
 }
 
-export function buildPricingPanel({ filename, inspection, estimates, profile, t, getLang }) {
+export function buildPricingPanel({ filename, inspection, estimates, profile, t, getLang, onOpenSheet }) {
   const lang = getLang();
   const saved = loadSavedPrefs();
   const savedMatPrices = (saved && saved.materialPrices) || {};
@@ -208,7 +208,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     .replace(/[_-]+/g, " ");
 
   const state = {
-    mode: "full",
+    mode: "quick",
     material: matFamily,
     weightG: Number(initWeightG.toFixed(1)),
     hoursPart: initHours,
@@ -235,6 +235,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     shopeeFixed: saved.shopeeFixed ?? 4.0,
     mlComm: saved.mlComm ?? 14,
     mlFixed: saved.mlFixed ?? 6.0,
+    mlThreshold: saved.mlThreshold ?? 79,
     // Client quote
     quoteDesc: cleanName,
     quoteQty: 1,
@@ -268,18 +269,26 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
 
   const body = el("div", "pricing-body");
 
-  // Top mode switch (Rápido / Taxas e custos) + Reset defaults
+  // Top mode switch (Rápido / Taxas e custos) + button to separate Costs Sheet
   const topBar = el("div", "pricing-topbar");
   const modeSwitch = el("div", "lang-switch");
-  const btnQuick = el("button", "lang-btn", t("priceModeQuick"));
+  const btnQuick = el("button", "lang-btn is-active", t("priceModeQuick"));
   btnQuick.type = "button";
-  const btnFull = el("button", "lang-btn is-active", t("priceModeFull"));
+  const btnFull = el("button", "lang-btn", t("priceModeFull"));
   btnFull.type = "button";
   modeSwitch.append(btnQuick, btnFull);
-  const quickNote = el("span", "pricing-quick-note", t("priceQuickNote"));
+
+  const topActions = el("div", "pricing-top-actions");
+  if (typeof onOpenSheet === "function") {
+    const sheetBtn = el("button", "btn btn-secondary btn-sm", t("priceEditRatesBtn"));
+    sheetBtn.type = "button";
+    sheetBtn.addEventListener("click", () => onOpenSheet());
+    topActions.append(sheetBtn);
+  }
   const resetBtn = el("button", "parts-mini-link", t("priceResetDefaults"));
   resetBtn.type = "button";
-  topBar.append(modeSwitch, quickNote, resetBtn);
+  topActions.append(resetBtn);
+  topBar.append(modeSwitch, topActions);
   body.append(topBar);
 
   // Quick Inputs Grid (Material, Filament R$/kg, Weight, Hours, Min, Target Price)
@@ -350,9 +359,9 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
   quickGrid.append(matWrap, fKg.wrap, fWeight.wrap, fHours.wrap, fMins.wrap, fTarget.wrap);
   body.append(quickGrid);
 
-  // Full studio & channel rates grid (open by default so user can edit all rates immediately)
+  // Inline studio & channel rates grid (collapsed by default; full sheet available via button)
   const fullGrid = el("div", "pricing-full-grid");
-  fullGrid.hidden = false;
+  fullGrid.hidden = true;
   fullGrid.append(
     makeNumField(t("priceMarginPct"), "marginPct", { min: 0, step: "1", persist: true }).wrap,
     makeNumField(t("priceTaxPct"), "taxPct", { min: 0, step: "0.5", persist: true }).wrap,
@@ -520,7 +529,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
         labelEn: "Mercado Livre Classic",
         commissionPct: state.mlComm,
         fixedFee: state.mlFixed,
-        fixedFeeThreshold: 79,
+        fixedFeeThreshold: state.mlThreshold,
       },
     ];
 
@@ -654,4 +663,250 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
   recalc();
   details.append(body);
   return details;
+}
+
+/**
+ * Build the dedicated separate Costs, Filaments & Rates Sheet view.
+ * Changes persist immediately to localStorage and notify `onChange()` so all
+ * pricing cards across the app stay in sync.
+ */
+export function buildCostsSheet({ t, getLang, onBack, onChange }) {
+  const lang = getLang();
+  const saved = loadSavedPrefs();
+  const matPrices = { ...MATERIAL_PRICES_BRL, ...((saved && saved.materialPrices) || {}) };
+
+  const cfg = {
+    printerPrice: saved.printerPrice ?? 3500,
+    lifespanH: saved.lifespanH ?? 3000,
+    watts: saved.watts ?? 110,
+    kwhRate: saved.kwhRate ?? 0.95,
+    maintPerH: saved.maintPerH ?? 0.11,
+    marginPct: saved.marginPct ?? 40,
+    taxPct: saved.taxPct ?? 0,
+    failPct: saved.failPct ?? 5,
+    hourlyRate: saved.hourlyRate ?? 30,
+    prepMin: saved.prepMin ?? 5,
+    finishMin: saved.finishMin ?? 10,
+    packaging: saved.packaging ?? 2.5,
+    directComm: saved.directComm ?? 0,
+    directFixed: saved.directFixed ?? 0,
+    shopeeComm: saved.shopeeComm ?? 20,
+    shopeeFixed: saved.shopeeFixed ?? 4.0,
+    mlComm: saved.mlComm ?? 14,
+    mlFixed: saved.mlFixed ?? 6.0,
+    mlThreshold: saved.mlThreshold ?? 79,
+  };
+
+  const root = el("div", "sheet-wrap");
+
+  // Header
+  const header = el("div", "sheet-header");
+  const headLeft = el("div", "sheet-head-left");
+  const backBtn = el("button", "btn btn-secondary btn-sm", t("sheetBack"));
+  backBtn.type = "button";
+  backBtn.addEventListener("click", () => {
+    if (typeof onBack === "function") onBack();
+  });
+  const titleEl = el("h1", "sheet-title", t("sheetTitle"));
+  const subEl = el("p", "sheet-sub", t("sheetSub"));
+  headLeft.append(backBtn, titleEl, subEl);
+
+  const headRight = el("div", "sheet-head-right");
+  const savedBadge = el("span", "status-tag status-tag--ok", t("sheetSaved"));
+  const resetBtn = el("button", "btn btn-ghost btn-sm", t("priceResetDefaults"));
+  resetBtn.type = "button";
+  headRight.append(savedBadge, resetBtn);
+  header.append(headLeft, headRight);
+  root.append(header);
+
+  const persistAll = () => {
+    savePrefs({ ...cfg, materialPrices: { ...matPrices } });
+    updateMachineRate();
+    if (typeof onChange === "function") onChange();
+  };
+
+  const grid = el("div", "sheet-grid");
+
+  // 1. Filaments Table Card
+  const filCard = el("section", "sheet-card");
+  filCard.append(el("h2", "sheet-card-title", t("sheetSecFilaments")));
+  const filTable = el("table", "sheet-table");
+  const filThead = document.createElement("thead");
+  const filHrow = document.createElement("tr");
+  filHrow.append(el("th", "", t("sheetColMaterial")), el("th", "", t("sheetColPriceKg")));
+  filThead.append(filHrow);
+  filTable.append(filThead);
+
+  const filTbody = document.createElement("tbody");
+  const filInputs = new Map();
+  for (const mKey of Object.keys(MATERIAL_PRICES_BRL)) {
+    const tr = document.createElement("tr");
+    const tdName = el("td", "sheet-mat-name", mKey);
+    const tdInp = document.createElement("td");
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.className = "pricing-input sheet-num-input";
+    inp.min = "0";
+    inp.step = "1";
+    inp.value = String(matPrices[mKey]);
+    inp.addEventListener("input", () => {
+      matPrices[mKey] = Math.max(0, Number(inp.value) || 0);
+      persistAll();
+    });
+    filInputs.set(mKey, inp);
+    tdInp.append(inp);
+    tr.append(tdName, tdInp);
+    filTbody.append(tr);
+  }
+  filTable.append(filTbody);
+  filCard.append(filTable);
+
+  // Helper for key-value config cards
+  const cfgInputs = new Map();
+  function makeSheetField(labelText, key, step = "any", min = 0) {
+    const row = el("label", "sheet-field-row");
+    row.append(el("span", "sheet-field-label", labelText));
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.className = "pricing-input sheet-num-input";
+    inp.min = String(min);
+    inp.step = String(step);
+    inp.value = String(cfg[key]);
+    inp.addEventListener("input", () => {
+      cfg[key] = Math.max(min, Number(inp.value) || 0);
+      persistAll();
+    });
+    cfgInputs.set(key, inp);
+    row.append(inp);
+    return row;
+  }
+
+  // 2. Printer & Electricity Card
+  const printerCard = el("section", "sheet-card");
+  printerCard.append(el("h2", "sheet-card-title", t("sheetSecPrinter")));
+  const printerList = el("div", "sheet-fields-list");
+  printerList.append(
+    makeSheetField(t("pricePrinterVal"), "printerPrice", "100", 0),
+    makeSheetField(t("priceLifespanH"), "lifespanH", "100", 100),
+    makeSheetField(t("priceWatts"), "watts", "5", 0),
+    makeSheetField(t("priceKwh"), "kwhRate", "0.05", 0),
+    makeSheetField(t("priceMaintH"), "maintPerH", "0.05", 0)
+  );
+  const machineSummary = el("div", "sheet-computed-row");
+  const machineLabel = el("span", "", t("sheetMachineHour"));
+  const machineVal = el("strong", "sheet-computed-val", "");
+  machineSummary.append(machineLabel, machineVal);
+  printerCard.append(printerList, machineSummary);
+
+  function updateMachineRate() {
+    const wearPerH = cfg.printerPrice / Math.max(1, cfg.lifespanH) + cfg.maintPerH;
+    const energyPerH = (cfg.watts / 1000) * cfg.kwhRate;
+    machineVal.textContent = `${fmtBRL(wearPerH + energyPerH, lang)}/h`;
+  }
+  updateMachineRate();
+
+  // 3. Production, Labor & Margin Card
+  const prodCard = el("section", "sheet-card");
+  prodCard.append(el("h2", "sheet-card-title", t("sheetSecProduction")));
+  const prodList = el("div", "sheet-fields-list");
+  prodList.append(
+    makeSheetField(t("priceMarginPct"), "marginPct", "1", 0),
+    makeSheetField(t("priceTaxPct"), "taxPct", "0.5", 0),
+    makeSheetField(t("priceFailPct"), "failPct", "1", 0),
+    makeSheetField(t("priceLaborHour"), "hourlyRate", "1", 0),
+    makeSheetField(t("pricePrepMin"), "prepMin", "1", 0),
+    makeSheetField(t("priceFinishMin"), "finishMin", "1", 0),
+    makeSheetField(t("pricePackaging"), "packaging", "0.5", 0)
+  );
+  prodCard.append(prodList);
+
+  // 4. Sales Channel Fees Table Card
+  const chanCard = el("section", "sheet-card sheet-card--wide");
+  chanCard.append(el("h2", "sheet-card-title", t("sheetSecChannels")));
+  const chanTable = el("table", "sheet-table");
+  const chanThead = document.createElement("thead");
+  const chanHrow = document.createElement("tr");
+  for (const h of [t("sheetColChannel"), t("sheetColComm"), t("sheetColFixed"), t("sheetColThreshold")]) {
+    chanHrow.append(el("th", "", h));
+  }
+  chanThead.append(chanHrow);
+  chanTable.append(chanThead);
+
+  const chanTbody = document.createElement("tbody");
+  const channelRows = [
+    { name: lang === "pt" ? "Venda direta (Pix / Cartão)" : "Direct sale (Pix / Card)", comm: "directComm", fixed: "directFixed", thresh: null },
+    { name: "Shopee", comm: "shopeeComm", fixed: "shopeeFixed", thresh: null },
+    { name: lang === "pt" ? "Mercado Livre Clássico" : "Mercado Livre Classic", comm: "mlComm", fixed: "mlFixed", thresh: "mlThreshold" },
+  ];
+  for (const rowDef of channelRows) {
+    const tr = document.createElement("tr");
+    tr.append(el("td", "sheet-mat-name", rowDef.name));
+    for (const k of [rowDef.comm, rowDef.fixed, rowDef.thresh]) {
+      const td = document.createElement("td");
+      if (k) {
+        const inp = document.createElement("input");
+        inp.type = "number";
+        inp.className = "pricing-input sheet-num-input";
+        inp.min = "0";
+        inp.step = "0.5";
+        inp.value = String(cfg[k]);
+        inp.addEventListener("input", () => {
+          cfg[k] = Math.max(0, Number(inp.value) || 0);
+          persistAll();
+        });
+        cfgInputs.set(k, inp);
+        td.append(inp);
+      } else {
+        td.append(el("span", "sheet-dash", "—"));
+      }
+      tr.append(td);
+    }
+    chanTbody.append(tr);
+  }
+  chanTable.append(chanTbody);
+  chanCard.append(chanTable);
+
+  grid.append(filCard, printerCard, prodCard, chanCard);
+  root.append(grid);
+
+  resetBtn.addEventListener("click", () => {
+    try {
+      localStorage.removeItem(STUDIO_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    const defaults = {
+      printerPrice: 3500,
+      lifespanH: 3000,
+      watts: 110,
+      kwhRate: 0.95,
+      maintPerH: 0.11,
+      marginPct: 40,
+      taxPct: 0,
+      failPct: 5,
+      hourlyRate: 30,
+      prepMin: 5,
+      finishMin: 10,
+      packaging: 2.5,
+      directComm: 0,
+      directFixed: 0,
+      shopeeComm: 20,
+      shopeeFixed: 4.0,
+      mlComm: 14,
+      mlFixed: 6.0,
+      mlThreshold: 79,
+    };
+    Object.assign(cfg, defaults);
+    Object.assign(matPrices, MATERIAL_PRICES_BRL);
+    for (const [k, inp] of cfgInputs.entries()) {
+      if (defaults[k] !== undefined) inp.value = String(defaults[k]);
+    }
+    for (const [m, inp] of filInputs.entries()) {
+      inp.value = String(MATERIAL_PRICES_BRL[m]);
+    }
+    updateMachineRate();
+    if (typeof onChange === "function") onChange();
+  });
+
+  return root;
 }
