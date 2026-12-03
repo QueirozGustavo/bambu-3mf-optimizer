@@ -58,6 +58,40 @@ class _Obj:
     tri_sample: array = field(default_factory=lambda: array("I"))
     triangle_count: int = 0
     components: list = field(default_factory=list)
+    # Streaming mesh integrals over ALL triangles (local coordinates):
+    #   vol6  = sum a.(b x c)            (6 x signed volume, divergence theorem)
+    #   area2 = sum |n|, n = (b-a)x(c-a)  (2 x surface area)
+    #   nn    = sum n n^T / |n|           (xx, yy, zz, xy, xz, yz) -> surface after any linear transform
+    vol6: float = 0.0
+    area2: float = 0.0
+    nn: list = field(default_factory=lambda: [0.0] * 6)
+
+    def add_triangle(self, i1: int, i2: int, i3: int) -> None:
+        v = self.vertices
+        n_verts = len(v) // 3
+        if not (0 <= i1 < n_verts and 0 <= i2 < n_verts and 0 <= i3 < n_verts):
+            return
+        j1, j2, j3 = 3 * i1, 3 * i2, 3 * i3
+        ax, ay, az = v[j1], v[j1 + 1], v[j1 + 2]
+        bx, by, bz = v[j2], v[j2 + 1], v[j2 + 2]
+        cx, cy, cz = v[j3], v[j3 + 1], v[j3 + 2]
+        self.vol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        wx, wy, wz = cx - ax, cy - ay, cz - az
+        nx = uy * wz - uz * wy
+        ny = uz * wx - ux * wz
+        nz = ux * wy - uy * wx
+        mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if mag > 0.0:
+            self.area2 += mag
+            nn = self.nn
+            inv = 1.0 / mag
+            nn[0] += nx * nx * inv
+            nn[1] += ny * ny * inv
+            nn[2] += nz * nz * inv
+            nn[3] += nx * ny * inv
+            nn[4] += nx * nz * inv
+            nn[5] += ny * nz * inv
 
 
 def _local(tag: str) -> str:
