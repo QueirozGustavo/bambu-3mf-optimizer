@@ -9,6 +9,7 @@ import {
   t,
   translateMaterialIssue,
 } from "./i18n.js";
+import { buildPricingPanel } from "./pricing.js";
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
@@ -964,10 +965,22 @@ function renderResultCard(payload, outBuffer, record = true) {
     card.append(buildBrimPanel(brim));
   }
 
-  // NEW: Print Time & Filament Estimates Comparison
+  // Print Time & Filament Estimates Comparison
   if (res.estimates && res.estimates.profiles) {
     card.append(buildEstimatesPanel(res.estimates, res.profile));
   }
+
+  // 3D Print Cost & Selling Price Calculator (auto-filled from .3mf)
+  card.append(
+    buildPricingPanel({
+      filename: payload.filename || displayName,
+      inspection: insp,
+      estimates: res.estimates,
+      profile: res.profile,
+      t,
+      getLang,
+    })
+  );
 
   // NEW: AMS Material Compatibility Matrix
   if (matRep && (matRep.slots || []).length > 0) {
