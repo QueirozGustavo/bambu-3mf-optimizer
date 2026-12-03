@@ -594,7 +594,10 @@ def test_noams_split_single_color_and_z_layer_swaps():
     assert split_payload["files"][0]["dims"]["x"] == 20.0
     assert split_payload["files"][1]["dims"]["z"] == 2.0
     single_meta, single_out = bridge["noams_single_bytes"]("nameplate.3mf", src_bytes, 1)
-    assert json.loads(single_meta)["filename"] == "nameplate_noams_1cor.3mf"
+    single_info = json.loads(single_meta)
+    assert single_info["filename"] == "nameplate_noams_1cor.3mf"
+    assert single_info["preview_data_url"].startswith("data:image/png;base64,")
+    assert single_info["dims"]["x"] == 20.0
     assert len(single_out) > 100
 
 def test_worker_bridge_slice_preview_and_hide_lines():
