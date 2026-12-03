@@ -47,6 +47,7 @@ def _run(files: list[Path], args) -> tuple[list, int]:
                     analyze_geometry=not args.no_geometry,
                     profile=args.profile,
                     auto_brim=args.auto_brim,
+                    hide_lines=args.hide_lines,
                 )
             )
         except NotBambuProject as exc:
@@ -98,6 +99,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=list(PROFILES.keys()),
         default="quality",
         help="print focus profile (default: quality); every profile keeps core bed-slinger safety guardrails",
+    )
+    parser.add_argument(
+        "--hide-lines",
+        choices=("off", "smooth", "fuzzy"),
+        default="off",
+        help="hide visible print lines: smooth (0.12mm + seam back + arcs + ironing) or fuzzy (subtle matte fuzzy skin)",
     )
     parser.add_argument("--auto-brim", action="store_true",
                         help="automatically apply outer brim (5-8 mm) when tall/slender parts are detected")

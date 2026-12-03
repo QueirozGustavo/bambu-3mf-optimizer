@@ -721,6 +721,9 @@ def validate(source: Path, output: Path, expected: dict) -> None:
 # --------------------------------------------------------------------------- entry point
 
 
+HIDE_LINES_MODES = ("off", "smooth", "fuzzy")
+
+
 def process_file(
     path: str | os.PathLike,
     preserve_manual: bool = False,
@@ -728,9 +731,12 @@ def process_file(
     analyze_geometry: bool = True,
     profile: str = "quality",
     auto_brim: bool = False,
+    hide_lines: str = "off",
 ) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
+    if hide_lines not in HIDE_LINES_MODES:
+        raise OptimizerError(f"Unknown hide_lines mode '{hide_lines}'. Expected one of: {', '.join(HIDE_LINES_MODES)}")
     source = Path(path).expanduser().resolve()
     if not source.is_file():
         raise OptimizerError(f"File not found: {source}")
@@ -764,6 +770,26 @@ def process_file(
     issues = diagnose(cfg, insp)
     brim_advice = _compute_brim_advice(cfg, geo)
     changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile)
+
+    if hide_lines != "off":
+        ed_hl = _Editor(cfg)
+        ed_hl.set("seam_position", "back", "Hide vertical Z-seam on the back face")
+        ed_hl.set("enable_arc_fitting", "1", "Smooth G2/G3 arcs reduce faceted surface lines")
+        ed_hl.set("wall_generator", "arachne", "Variable-width walls for cleaner curved surfaces")
+        if hide_lines == "smooth":
+            cur_lh = _num(cfg.get("layer_height"), 0.2) or 0.2
+            if cur_lh > 0.12 + 1e-6:
+                ed_hl.set("layer_height", "0.12", "0.12 mm layers cut visible stair-stepping by 40%")
+                insp.layer_height = 0.12
+                if insp.support_enabled:
+                    new_z = support_top_z_distance(insp.material, 0.12)
+                    ed_hl.set("support_top_z_distance", _fmt(new_z), f"Recalibrated for 0.12 mm layer height ({insp.material})")
+            ed_hl.set("ironing_type", "top", "Iron top surfaces smooth to erase top print lines")
+        elif hide_lines == "fuzzy":
+            ed_hl.set("fuzzy_skin", "contour", "Subtle matte micro-texture hides layer lines on outer walls")
+            ed_hl.set("fuzzy_skin_thickness", "0.15", "Fine 0.15 mm grain keeps details sharp while masking lines")
+            ed_hl.set("fuzzy_skin_point_distance", "0.3", "Tight 0.3 mm spacing for a uniform matte finish")
+        changes.extend(ed_hl.changes)
 
     if auto_brim and brim_advice is not None and brim_advice["needed"]:
         ed = _Editor(cfg)

@@ -470,12 +470,21 @@
                   <span data-i18n="lblGoal">Objetivo</span>
                   <select id="opt-orient-goal" class="axis-select">
                     <option value="hide_front" selected data-i18n="goalHideFront">Esconder suportes na frente (-Y)</option>
+                    <option value="hide_lines" data-i18n="goalHideLines">Minimizar linhas de camada (stair-stepping)</option>
                     <option value="min_supports" data-i18n="goalMinSupports">Mínimo de suportes e máxima estabilidade</option>
                   </select>
                 </label>
               </div>
               <div class="options-group">
                 <span class="options-group-label" data-i18n="grpSlicing">Fatiamento</span>
+                <label class="paint-select-group" for="opt-hide-lines">
+                  <span data-i18n="lblHideLines">Esconder linhas</span>
+                  <select id="opt-hide-lines" class="axis-select">
+                    <option value="off" selected data-i18n="hideLinesOff">Desligado</option>
+                    <option value="smooth" data-i18n="hideLinesSmooth">Suavizar (0.12 mm + costura atrás + ironing)</option>
+                    <option value="fuzzy" data-i18n="hideLinesFuzzy">Textura fosca · Fuzzy Skin (linhas invisíveis)</option>
+                  </select>
+                </label>
                 <label class="option-toggle" for="opt-preserve-manual">
                   <input id="opt-preserve-manual" type="checkbox" />
                   <span data-i18n="optPreserveManual">Preservar suportes manuais tree(manual)</span>

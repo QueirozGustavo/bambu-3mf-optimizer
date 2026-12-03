@@ -596,3 +596,19 @@ def test_noams_split_single_color_and_z_layer_swaps():
     single_meta, single_out = bridge["noams_single_bytes"]("nameplate.3mf", src_bytes, 1)
     assert json.loads(single_meta)["filename"] == "nameplate_noams_1cor.3mf"
     assert len(single_out) > 100
+
+def test_worker_bridge_slice_preview_and_hide_lines():
+    bridge = _load_worker_bridge()
+    sample_bytes = bridge["make_sample_3mf"]()
+
+    res_json, _ = bridge["optimize_bytes"](
+        "sample_a1_tower.3mf", sample_bytes, False, False, True, "", None, False, "hide_lines", "quality", False, "smooth"
+    )
+    payload = json.loads(res_json)
+    assert payload["status"] == "ok"
+    sp = payload["slice_preview"]
+    assert sp is not None
+    assert sp["data_url"].startswith("data:image/png;base64,")
+    assert sp["layer_height"] == 0.12
+    assert sp["layers"] > 100
+    assert sp["hide_lines"] == "smooth"

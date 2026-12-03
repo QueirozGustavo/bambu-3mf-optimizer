@@ -837,3 +837,252 @@ def render_split_preview_png(
 
     return _encode_png_rgb(width, height, buf), dims
 
+
+def render_slice_preview_png(
+    archive_bytes: bytes,
+    hex_color: str | None = None,
+    layer_height: float = 0.2,
+    highlight_lines: bool = True,
+    width: int = 320,
+    height: int = 220,
+) -> tuple[bytes, dict[str, Any]]:
+    """Render a 3D isometric slice/layer preview PNG with optional stair-stepping heatmap.
+
+    Returns ``(png_bytes, metrics)`` where ``metrics`` contains:
+      - ``dims``: ``{"x", "y", "z"}``
+      - ``layers``: estimated layer count at ``layer_height``
+      - ``stair_step_pct``: percentage of total surface area with shallow slopes
+        (``0.30 < nz < 0.96``) prone to visible stair-stepping print lines
+      - ``overhang_pct``: percentage of surface area facing downward (``nz < -0.5``)
+    """
+    base_r, base_g, base_b = _hex_to_rgb(hex_color)
+    if base_r > 235 and base_g > 235 and base_b > 235:
+        base_r, base_g, base_b = 222, 226, 228
+
+    buf = bytearray([241, 245, 245] * (width * height))
+    tris_world: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]] = []
+    xmin = ymin = zmin = math.inf
+    xmax = ymax = zmax = -math.inf
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+            names = set(zf.namelist())
+            if ROOT_MODEL not in names:
+                return _encode_png_rgb(width, height, buf), {
+                    "dims": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    "layers": 0,
+                    "stair_step_pct": 0.0,
+                    "overhang_pct": 0.0,
+                }
+
+            cache: dict[str, dict[str, dict[str, Any]]] = {}
+
+            def get_objs(path: str) -> dict[str, dict[str, Any]]:
+                norm = path.lstrip("/")
+                if norm in cache:
+                    return cache[norm]
+                objs: dict[str, dict[str, Any]] = {}
+                if norm not in names:
+                    cache[norm] = objs
+                    return objs
+                cur = None
+                with zf.open(norm) as fh:
+                    for event, elem in ET.iterparse(fh, events=("start", "end")):
+                        tag = elem.tag.rsplit("}", 1)[-1]
+                        if event == "start" and tag == "object":
+                            cur = {"id": elem.get("id", ""), "verts": [], "tris": [], "comps": []}
+                            continue
+                        if event != "end":
+                            continue
+                        if tag == "vertex" and cur is not None:
+                            cur["verts"].append((
+                                float(elem.get("x", 0)),
+                                float(elem.get("y", 0)),
+                                float(elem.get("z", 0)),
+                            ))
+                        elif tag == "triangle" and cur is not None:
+                            if len(cur["tris"]) < 3500:
+                                try:
+                                    cur["tris"].append((
+                                        int(elem.get("v1", 0)),
+                                        int(elem.get("v2", 0)),
+                                        int(elem.get("v3", 0)),
+                                    ))
+                                except ValueError:
+                                    pass
+                        elif tag == "component" and cur is not None:
+                            cpath = elem.get(f"{{{geometry.PROD_NS}}}path") or norm
+                            cur["comps"].append((
+                                cpath.lstrip("/"),
+                                elem.get("objectid", ""),
+                                geometry.parse_transform(elem.get("transform")),
+                            ))
+                        elif tag == "object" and cur is not None:
+                            objs[cur["id"]] = cur
+                            cur = None
+                        elif tag in ("vertices", "triangles"):
+                            elem.clear()
+                cache[norm] = objs
+                return objs
+
+            build_items: list[tuple[str, geometry.Transform]] = []
+            with zf.open(ROOT_MODEL) as fh:
+                for _, elem in ET.iterparse(fh, events=("end",)):
+                    if elem.tag.rsplit("}", 1)[-1] == "item" and elem.get("printable", "1") != "0":
+                        build_items.append((
+                            elem.get("objectid", ""),
+                            geometry.parse_transform(elem.get("transform")),
+                        ))
+
+            def walk(mpath: str, oid: str, tf: geometry.Transform, depth: int = 0):
+                obj = get_objs(mpath).get(oid)
+                if not obj or depth > 16:
+                    return
+                if obj["verts"]:
+                    yield obj, tf
+                for cpath, cid, ctf in obj["comps"]:
+                    yield from walk(cpath, cid, geometry.compose(ctf, tf), depth + 1)
+
+            for oid, tf in build_items:
+                for obj, mtf in walk(ROOT_MODEL, oid, tf):
+                    wverts = [
+                        (
+                            x * mtf[0] + y * mtf[3] + z * mtf[6] + mtf[9],
+                            x * mtf[1] + y * mtf[4] + z * mtf[7] + mtf[10],
+                            x * mtf[2] + y * mtf[5] + z * mtf[8] + mtf[11],
+                        )
+                        for x, y, z in obj["verts"]
+                    ]
+                    for wx, wy, wz in wverts:
+                        xmin, xmax = min(xmin, wx), max(xmax, wx)
+                        ymin, ymax = min(ymin, wy), max(ymax, wy)
+                        zmin, zmax = min(zmin, wz), max(zmax, wz)
+                    n_v = len(wverts)
+                    for v1, v2, v3 in obj["tris"]:
+                        if v1 < n_v and v2 < n_v and v3 < n_v:
+                            tris_world.append((wverts[v1], wverts[v2], wverts[v3]))
+                            if len(tris_world) >= 4000:
+                                break
+    except Exception:
+        return _encode_png_rgb(width, height, buf), {
+            "dims": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "layers": 0,
+            "stair_step_pct": 0.0,
+            "overhang_pct": 0.0,
+        }
+
+    if not tris_world or xmin is math.inf:
+        return _encode_png_rgb(width, height, buf), {
+            "dims": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "layers": 0,
+            "stair_step_pct": 0.0,
+            "overhang_pct": 0.0,
+        }
+
+    dims = {
+        "x": round(xmax - xmin, 1),
+        "y": round(ymax - ymin, 1),
+        "z": round(zmax - zmin, 1),
+    }
+    lh = max(0.04, float(layer_height or 0.2))
+    layers = max(1, int(math.ceil(dims["z"] / lh))) if dims["z"] > 0 else 0
+
+    cx, cy, cz = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax)
+
+    def iso(x: float, y: float, z: float) -> tuple[float, float]:
+        rx, ry, rz = x - cx, y - cy, z - cz
+        return ((rx - ry) * 0.8660254, (rx + ry) * 0.48 - rz * 0.92)
+
+    pad_xy = max(dims["x"], dims["y"], 10.0) * 0.22
+    plate_corners = [
+        (xmin - pad_xy, ymin - pad_xy, zmin),
+        (xmax + pad_xy, ymin - pad_xy, zmin),
+        (xmax + pad_xy, ymax + pad_xy, zmin),
+        (xmin - pad_xy, ymax + pad_xy, zmin),
+    ]
+    all_pts = [iso(px, py, pz) for px, py, pz in plate_corners]
+    for a, b, c in tris_world:
+        all_pts.append(iso(*a))
+        all_pts.append(iso(*b))
+        all_pts.append(iso(*c))
+
+    umin = min(p[0] for p in all_pts)
+    umax = max(p[0] for p in all_pts)
+    vmin = min(p[1] for p in all_pts)
+    vmax = max(p[1] for p in all_pts)
+    scale = min((width - 30.0) / max(umax - umin, 1e-3), (height - 26.0) / max(vmax - vmin, 1e-3))
+    ox = width * 0.5 - 0.5 * (umin + umax) * scale
+    oy = height * 0.5 - 0.5 * (vmin + vmax) * scale
+
+    def to_px(x: float, y: float, z: float) -> tuple[float, float]:
+        u, v = iso(x, y, z)
+        return (u * scale + ox, v * scale + oy)
+
+    # Isometric build plate diamond
+    p_px = [to_px(*pt) for pt in plate_corners]
+    plate_col = (224, 232, 232)
+    _raster_tri(buf, width, height, p_px[0], p_px[1], p_px[2], plate_col)
+    _raster_tri(buf, width, height, p_px[0], p_px[2], p_px[3], plate_col)
+
+    lx, ly, lz = -0.45, -0.55, 0.70
+    total_area = 0.0
+    stair_area = 0.0
+    overhang_area = 0.0
+    scored = []
+
+    for a, b, c in tris_world:
+        depth = (a[0] + b[0] + c[0]) + (a[1] + b[1] + c[1]) + 0.35 * (a[2] + b[2] + c[2])
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+        area = 0.5 * mag
+        total_area += area
+
+        nz_u = (nz / mag) if mag > 1e-8 else 0.0
+        is_stair = 0.30 < nz_u < 0.96
+        is_overhang = nz_u < -0.50
+        if is_stair:
+            stair_area += area
+        if is_overhang:
+            overhang_area += area
+
+        dot = abs((nx * lx + ny * ly + nz * lz) / mag) if mag > 1e-8 else 0.72
+        shade = 0.42 + 0.58 * dot
+
+        # Subtle visual layer-band modulation based on active layer_height
+        zc = (a[2] + b[2] + c[2]) / 3.0 - zmin
+        band = int(zc / max(lh * 2.5, 0.25)) % 2
+        if band == 1:
+            shade *= 0.95
+
+        if highlight_lines and is_stair:
+            # Blend amber highlight onto shallow-slope stair-stepping zones
+            r = min(255, int((base_r * 0.45 + 230 * 0.55) * shade))
+            g = min(255, int((base_g * 0.45 + 145 * 0.55) * shade))
+            b_c = min(255, int((base_b * 0.45 + 38 * 0.55) * shade))
+            col = (r, g, b_c)
+        else:
+            col = (
+                min(255, int(base_r * shade)),
+                min(255, int(base_g * shade)),
+                min(255, int(base_b * shade)),
+            )
+        scored.append((depth, to_px(*a), to_px(*b), to_px(*c), col))
+
+    scored.sort(key=lambda item: item[0])
+    for _, p0, p1, p2, col in scored:
+        _raster_tri(buf, width, height, p0, p1, p2, col)
+
+    stair_pct = round((stair_area / max(total_area, 1e-6)) * 100.0, 1)
+    overhang_pct = round((overhang_area / max(total_area, 1e-6)) * 100.0, 1)
+
+    return _encode_png_rgb(width, height, buf), {
+        "dims": dims,
+        "layers": layers,
+        "layer_height": lh,
+        "stair_step_pct": stair_pct,
+        "overhang_pct": overhang_pct,
+    }
