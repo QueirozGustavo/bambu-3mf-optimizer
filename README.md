@@ -16,6 +16,7 @@ bambu3mf-optimize ~/Prints --watch      # agent mode: optimizes new/changed file
 
 | Flag | Purpose |
 |---|---|
+| `-p, --profile {quality,balanced,speed,strength}` | Print focus profile (default: `quality`; all keep core safety guardrails) |
 | `-r, --recursive` | Include sub-folders |
 | `--preserve-manual-supports` | Keep `tree(manual)` support painting |
 | `--dry-run` | Report only, write nothing |

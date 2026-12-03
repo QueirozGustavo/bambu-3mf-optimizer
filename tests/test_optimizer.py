@@ -190,3 +190,67 @@ def test_bed_slinger_detection():
     assert is_bed_slinger("Bambu Lab N2S")
     assert not is_bed_slinger("Bambu Lab X1 Carbon")
     assert not is_bed_slinger("Bambu Lab P1S")
+
+
+@pytest.mark.parametrize(
+    "profile,outer_speed,travel,support_speed,min_walls,tree_walls",
+    [
+        ("quality", "60", "400", "70", "2", "2"),
+        ("balanced", "120", "500", "100", "2", "2"),
+        ("speed", "160", "550", "120", "2", "1"),
+        ("strength", "80", "450", "80", "4", "2"),
+    ],
+)
+def test_print_profiles_preserve_safety_guardrails(
+    make_3mf, profile, outer_speed, travel, support_speed, min_walls, tree_walls
+):
+    src = make_3mf(
+        f"{profile}.3mf",
+        overrides={
+            "outer_wall_speed": "220",
+            "outer_wall_acceleration": "6000",
+            "travel_speed": "800",
+            "wall_loops": "1",
+            "sparse_infill_density": "15%",
+        },
+    )
+    res = process_file(src, profile=profile)
+    assert res.profile == profile
+    cfg = settings_of(res.output)
+
+    # Profile-specific targets (preserving original list/string shapes from fixture)
+    assert cfg["outer_wall_speed"] == outer_speed
+    assert cfg["travel_speed"] == travel
+    assert cfg["support_speed"] == [support_speed]
+    assert cfg["wall_loops"] == min_walls
+    assert cfg["tree_support_wall_count"] == tree_walls
+
+    if profile == "strength":
+        assert cfg["sparse_infill_density"] == "25%"
+        assert cfg["top_shell_layers"] == "5"
+        assert cfg["bottom_shell_layers"] == "4"
+
+    # Non-negotiable safety guardrails across EVERY profile
+    assert cfg["sparse_infill_pattern"] == "gyroid"
+    assert cfg["reduce_crossing_wall"] == "1"
+    assert float(cfg["z_hop"][0]) >= 0.4
+    assert cfg["flush_into_support"] == "0"
+    assert cfg["raft_layers"] == "0"
+    assert cfg["support_type"] == "tree(auto)"
+    assert cfg["support_on_build_plate_only"] == "1"
+    assert cfg["raft_first_layer_expansion"] == "5"
+    assert cfg["support_interface_top_layers"] == "2"
+    assert cfg["textured_plate_temp"] == ["65"]
+
+
+def test_unknown_profile_raises_and_cli_profile_flag(make_3mf):
+    src = make_3mf("bad_prof.3mf")
+    with pytest.raises(OptimizerError, match="Unknown profile"):
+        process_file(src, profile="turbo_yolo")
+
+    cli_src = make_3mf("cli_speed.3mf")
+    assert main(["--profile", "speed", str(cli_src)]) == 0
+    cfg = settings_of(cli_src.with_name("cli_speed_optimized.3mf"))
+    assert cfg["travel_speed"] == ["550"]
+    assert cfg["outer_wall_speed"] == ["160"]
+

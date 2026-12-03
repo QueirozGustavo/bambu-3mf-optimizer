@@ -45,6 +45,80 @@ TALL_SLENDERNESS = 3.5
 # Bed-slingers: A1 / A1 mini, including internal codenames used by older files.
 BED_SLINGER_CODES = {"N1", "N2S"}
 
+# Supported print focus profiles. Every profile preserves core print-safety
+# guardrails (collision-free gyroid infill, calibrated tree supports, z-hop,
+# wall-crossing protection, and PLA textured PEI bed adhesion).
+PROFILES: dict[str, dict[str, Any]] = {
+    "quality": {
+        "label": "Quality",
+        "outer_wall_speed": 60,
+        "outer_wall_acceleration": 2000,
+        "inner_wall_speed": None,
+        "sparse_infill_speed": None,
+        "travel_speed": 400,
+        "support_speed_pla": 70,
+        "support_speed_petg": 50,
+        "support_interface_speed": 45,
+        "wall_loops_min": 2,
+        "top_shell_layers_min": None,
+        "bottom_shell_layers_min": None,
+        "infill_density_min": None,
+        "tree_support_wall_count": 2,
+        "support_base_pattern_spacing": "2.5",
+    },
+    "balanced": {
+        "label": "Balanced",
+        "outer_wall_speed": 120,
+        "outer_wall_acceleration": 3500,
+        "inner_wall_speed": 200,
+        "sparse_infill_speed": 250,
+        "travel_speed": 500,
+        "support_speed_pla": 100,
+        "support_speed_petg": 70,
+        "support_interface_speed": 60,
+        "wall_loops_min": 2,
+        "top_shell_layers_min": None,
+        "bottom_shell_layers_min": None,
+        "infill_density_min": None,
+        "tree_support_wall_count": 2,
+        "support_base_pattern_spacing": "2.5",
+    },
+    "speed": {
+        "label": "Speed / Time",
+        "outer_wall_speed": 160,
+        "outer_wall_acceleration": 5000,
+        "inner_wall_speed": 250,
+        "sparse_infill_speed": 270,
+        "travel_speed": 550,
+        "support_speed_pla": 120,
+        "support_speed_petg": 80,
+        "support_interface_speed": 70,
+        "wall_loops_min": 2,
+        "top_shell_layers_min": None,
+        "bottom_shell_layers_min": None,
+        "infill_density_min": None,
+        "tree_support_wall_count": 1,
+        "support_base_pattern_spacing": "3",
+    },
+    "strength": {
+        "label": "Strength",
+        "outer_wall_speed": 80,
+        "outer_wall_acceleration": 2500,
+        "inner_wall_speed": 150,
+        "sparse_infill_speed": 180,
+        "travel_speed": 450,
+        "support_speed_pla": 80,
+        "support_speed_petg": 55,
+        "support_interface_speed": 50,
+        "wall_loops_min": 4,
+        "top_shell_layers_min": 5,
+        "bottom_shell_layers_min": 4,
+        "infill_density_min": 25,
+        "tree_support_wall_count": 2,
+        "support_base_pattern_spacing": "2.5",
+    },
+}
+
 
 class OptimizerError(Exception):
     """Raised when a file cannot be processed safely."""
@@ -93,6 +167,7 @@ class Result:
     warnings: list[str] = field(default_factory=list)
     dry_run: bool = False
     parts: list[geometry.PartFootprint] = field(default_factory=list)
+    profile: str = "quality"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -355,7 +430,11 @@ class _Editor:
         self._commit(key, new, reason)
 
 
-def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False) -> list[Change]:
+def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False,
+             profile: str = "quality") -> list[Change]:
+    if profile not in PROFILES:
+        raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
+    p = PROFILES[profile]
     ed = _Editor(cfg)
     petg = insp.material == "PETG"
 
@@ -368,9 +447,19 @@ def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False) -> list
         ed.set("support_style", "tree_strong", "Stiff trunks resist bed movement on A1")
         ed.set("support_threshold_angle", "30", "Support only real overhangs")
         ed.set("support_on_build_plate_only", "1", "No supports landing on the part surface")
-        ed.set("tree_support_wall_count", "2", "Stronger tree trunks")
+        tree_walls = p["tree_support_wall_count"]
+        ed.set(
+            "tree_support_wall_count",
+            str(tree_walls),
+            "Stronger tree trunks" if tree_walls >= 2 else "Faster 1-wall strong trees (wide base keeps stability)",
+        )
         ed.set("raft_first_layer_expansion", "5", "Wide tree bases prevent bed detachment")
-        ed.set("support_base_pattern_spacing", "2.5", "Lighter base, easy removal")
+        spacing = p["support_base_pattern_spacing"]
+        ed.set(
+            "support_base_pattern_spacing",
+            spacing,
+            "Lighter base, easy removal" if spacing == "2.5" else "Wider base spacing: faster print, easy removal",
+        )
         ed.set("support_interface_top_layers", "2", "Enough interface for a clean finish")
         ed.set("support_interface_spacing", "0.2", "Dense-but-not-solid interface: smooth, removable")
         ed.set("support_object_xy_distance", "0.35", "Keeps supports from fusing to walls")
@@ -384,20 +473,70 @@ def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False) -> list
     if pattern in COLLISION_INFILL:
         ed.set("sparse_infill_pattern", "gyroid", "No crossing lines -> no nozzle scraping/collisions")
 
-    ed.map_numeric("wall_loops", lambda v: max(v, 2), "2", "Minimum 2 walls for strength/finish")
-    ed.map_numeric("outer_wall_speed", lambda v: min(v, 60), "60",
-                   "Uniform sheen and sharp details", list_default=True)
-    ed.map_numeric("outer_wall_acceleration", lambda v: min(v, 2000), "2000",
-                   "Less ringing on a moving Y-bed", list_default=True)
+    min_walls = p["wall_loops_min"]
+    ed.map_numeric(
+        "wall_loops",
+        lambda v, mw=min_walls: max(v, mw),
+        str(min_walls),
+        "Minimum 2 walls for strength/finish" if min_walls == 2 else f"At least {min_walls} walls for structural strength",
+    )
+
+    if p["top_shell_layers_min"] is not None:
+        mt = p["top_shell_layers_min"]
+        ed.map_numeric("top_shell_layers", lambda v, m=mt: max(v, m), str(mt),
+                       f"At least {mt} top shells for load resistance")
+    if p["bottom_shell_layers_min"] is not None:
+        mb = p["bottom_shell_layers_min"]
+        ed.map_numeric("bottom_shell_layers", lambda v, m=mb: max(v, m), str(mb),
+                       f"At least {mb} bottom shells for base durability")
+    if p["infill_density_min"] is not None:
+        min_inf = p["infill_density_min"]
+        old_inf = cfg.get("sparse_infill_density")
+        cur_inf = _num(old_inf)
+        if cur_inf is None or cur_inf < min_inf:
+            suffix = "%" if (old_inf is None or "%" in str(_first(old_inf))) else ""
+            ed.set("sparse_infill_density", f"{min_inf}{suffix}",
+                   f"At least {min_inf}% gyroid infill for mechanical strength")
+
+    ow_speed = p["outer_wall_speed"]
+    ow_reason = (
+        "Uniform sheen and sharp details"
+        if profile == "quality"
+        else f"{p['label']} profile: safe outer-wall speed cap ({ow_speed} mm/s)"
+    )
+    ed.map_numeric("outer_wall_speed", lambda v, cap=ow_speed: min(v, cap), str(ow_speed),
+                   ow_reason, list_default=True)
+
+    ow_accel = p["outer_wall_acceleration"]
+    oa_reason = (
+        "Less ringing on a moving Y-bed"
+        if profile == "quality"
+        else f"{p['label']} profile: bed-slinger outer-wall acceleration cap ({ow_accel} mm/s²)"
+    )
+    ed.map_numeric("outer_wall_acceleration", lambda v, cap=ow_accel: min(v, cap), str(ow_accel),
+                   oa_reason, list_default=True)
+
+    if p["inner_wall_speed"] is not None:
+        iw_cap = p["inner_wall_speed"]
+        ed.map_numeric("inner_wall_speed", lambda v, cap=iw_cap: min(v, cap), str(iw_cap),
+                       f"{p['label']} profile: inner-wall speed cap ({iw_cap} mm/s)", list_default=True)
+    if p["sparse_infill_speed"] is not None:
+        inf_cap = p["sparse_infill_speed"]
+        ed.map_numeric("sparse_infill_speed", lambda v, cap=inf_cap: min(v, cap), str(inf_cap),
+                       f"{p['label']} profile: infill speed cap ({inf_cap} mm/s)", list_default=True)
+
     ed.set("reduce_crossing_wall", "1", "Avoid travel across walls (no scars/collisions)")
     ed.map_numeric("z_hop", lambda v: max(v, 0.4), "0.4", "Clear printed edges and supports",
                    list_default=True)
 
     ed.set("flush_into_support", "0", "Never purge AMS colour changes into supports")
-    ed.set("support_speed", "50" if petg else "70",
+    sup_speed = p["support_speed_petg"] if petg else p["support_speed_pla"]
+    ed.set("support_speed", str(sup_speed),
            f"Stable supports on bed-slinger ({insp.material})", list_default=True)
-    ed.set("support_interface_speed", "45", "Smooth supported surfaces", list_default=True)
-    ed.set("travel_speed", "400", "Less Y-bed jerk; protects tall parts/supports", list_default=True)
+    ed.set("support_interface_speed", str(p["support_interface_speed"]),
+           "Smooth supported surfaces", list_default=True)
+    ed.set("travel_speed", str(p["travel_speed"]),
+           "Less Y-bed jerk; protects tall parts/supports", list_default=True)
 
     # PLA plate temperature on textured PEI (per filament slot).
     types = insp.filament_types
@@ -522,7 +661,9 @@ def validate(source: Path, output: Path, expected: dict) -> None:
 
 
 def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run: bool = False,
-                 analyze_geometry: bool = True) -> Result:
+                 analyze_geometry: bool = True, profile: str = "quality") -> Result:
+    if profile not in PROFILES:
+        raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
     source = Path(path).expanduser().resolve()
     if not source.is_file():
         raise OptimizerError(f"File not found: {source}")
@@ -552,12 +693,13 @@ def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run
 
     insp = inspect(cfg, model, geo)
     issues = diagnose(cfg, insp)
-    changes = optimize(cfg, insp, preserve_manual=preserve_manual)
+    changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile)
     sync_different_settings(cfg, changes, len(insp.filament_types))
     warnings = build_warnings(cfg, insp, model, geo, names)
 
     result = Result(source=source, output=None, inspection=insp, issues=issues, changes=changes,
-                    warnings=warnings, dry_run=dry_run, parts=list(geo.parts) if geo else [])
+                    warnings=warnings, dry_run=dry_run, parts=list(geo.parts) if geo else [],
+                    profile=profile)
     if dry_run:
         return result
 

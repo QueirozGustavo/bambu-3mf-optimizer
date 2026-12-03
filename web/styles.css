@@ -264,6 +264,101 @@ main {
   overflow: hidden;
 }
 
+.profile-bar {
+  padding: 16px 22px;
+  background: var(--bg-inset);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.profile-bar-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin-bottom: 11px;
+}
+
+.profile-bar-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-primary);
+}
+
+.profile-bar-guarantee {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.profile-card {
+  position: relative;
+  display: block;
+  cursor: pointer;
+  margin: 0;
+}
+
+.profile-card input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.profile-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  height: 100%;
+}
+
+.profile-card:hover .profile-card-body {
+  border-color: var(--border-strong);
+}
+
+.profile-card input[type="radio"]:focus-visible + .profile-card-body {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.profile-card input[type="radio"]:checked + .profile-card-body {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: var(--shadow-sm);
+}
+
+.profile-card-name {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  letter-spacing: -0.01em;
+}
+
+.profile-card input[type="radio"]:checked + .profile-card-body .profile-card-name {
+  color: var(--accent-ink);
+}
+
+.profile-card-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--ink-secondary);
+}
+
 .dropzone {
   position: relative;
   padding: 40px 28px;
@@ -1722,6 +1817,14 @@ main {
 
   .dropzone {
     padding: 32px 18px;
+  }
+
+  .profile-bar {
+    padding: 14px 16px;
+  }
+
+  .profile-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .options-bar {

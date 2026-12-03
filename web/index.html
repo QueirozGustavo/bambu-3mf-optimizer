@@ -63,6 +63,45 @@
       </section>
 
       <section class="workbench" aria-label="3MF Optimizer Workbench">
+        <div class="profile-bar" aria-label="Print focus profile">
+          <div class="profile-bar-header">
+            <span class="profile-bar-title">Print Focus</span>
+            <span class="profile-bar-guarantee">
+              All modes guarantee collision-free gyroid infill, calibrated tree supports, z-hop &amp; safe bed adhesion
+            </span>
+          </div>
+          <div class="profile-grid" role="radiogroup" aria-label="Choose print focus">
+            <label class="profile-card" for="profile-quality">
+              <input id="profile-quality" type="radio" name="print-profile" value="quality" checked />
+              <span class="profile-card-body">
+                <span class="profile-card-name">Quality</span>
+                <span class="profile-card-desc">60 mm/s outer · crisp details &amp; sheen</span>
+              </span>
+            </label>
+            <label class="profile-card" for="profile-balanced">
+              <input id="profile-balanced" type="radio" name="print-profile" value="balanced" />
+              <span class="profile-card-body">
+                <span class="profile-card-name">Balanced</span>
+                <span class="profile-card-desc">120 mm/s outer · clean &amp; faster</span>
+              </span>
+            </label>
+            <label class="profile-card" for="profile-speed">
+              <input id="profile-speed" type="radio" name="print-profile" value="speed" />
+              <span class="profile-card-body">
+                <span class="profile-card-name">Speed / Time</span>
+                <span class="profile-card-desc">160 mm/s outer · fastest safe print</span>
+              </span>
+            </label>
+            <label class="profile-card" for="profile-strength">
+              <input id="profile-strength" type="radio" name="print-profile" value="strength" />
+              <span class="profile-card-body">
+                <span class="profile-card-name">Strength</span>
+                <span class="profile-card-desc">4 walls · 25% gyroid · functional</span>
+              </span>
+            </label>
+          </div>
+        </div>
+
         <div
           id="dropzone"
           class="dropzone"
