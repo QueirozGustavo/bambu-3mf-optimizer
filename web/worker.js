@@ -5,7 +5,7 @@
 
 const PYODIDE_INDEX_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const PYODIDE_MJS_URL = `${PYODIDE_INDEX_URL}pyodide.mjs`;
-const PACKAGE_FILES = ["__init__.py", "estimate.py", "geometry.py", "materials.py", "optimizer.py", "report.py"];
+const PACKAGE_FILES = ["__init__.py", "estimate.py", "geometry.py", "materials.py", "noams.py", "optimizer.py", "report.py"];
 
 const BRIDGE_PYTHON = `
 import base64
@@ -22,7 +22,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from bambu3mf_optimizer import geometry
+from bambu3mf_optimizer import geometry, noams
 from bambu3mf_optimizer.optimizer import (
     MODEL_SETTINGS,
     PROJECT_SETTINGS,
@@ -1251,6 +1251,14 @@ def optimize_bytes(
                 out_name = safe_name if is_already_opt else result.output.name
 
         visuals = _extract_visuals(visual_source, used_filaments, parts_list)
+        noams_info = None
+        try:
+            with zipfile.ZipFile(visual_source) as zf_noams:
+                cfg_noams = json.loads(zf_noams.read(PROJECT_SETTINGS).decode("utf-8-sig"))
+                noams_info = noams.analyze_noams(zf_noams, cfg_noams)
+        except Exception:
+            noams_info = None
+
         payload = to_dict(result)
         payload["source"] = safe_name
         payload["output"] = out_name
@@ -1269,12 +1277,44 @@ def optimize_bytes(
                 "visuals": visuals,
                 "paint": paint_report,
                 "orientation": orient_report,
+                "noams": noams_info,
                 "result": payload,
             }),
             out_bytes,
         )
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def noams_single_bytes(filename: str, data, slot: int = 1):
+    safe_name = Path(filename).name or "project.3mf"
+    stem = Path(safe_name).stem
+    if stem.lower().endswith("_optimized"):
+        stem = stem[:-10]
+    out_bytes = noams.convert_single_color(bytes(data), slot=int(slot or 1))
+    out_name = stem + "_noams_1cor.3mf"
+    return (
+        json.dumps({"status": "ok", "filename": out_name, "size": len(out_bytes)}),
+        out_bytes,
+    )
+
+
+def noams_split_bytes(filename: str, data):
+    safe_name = Path(filename).name or "project.3mf"
+    items = noams.split_by_color(bytes(data), source_filename=safe_name)
+    files = []
+    for item in items:
+        files.append({
+            "slot": item["slot"],
+            "color": item["color"],
+            "material": item["material"],
+            "part_count": item["part_count"],
+            "part_names": item["part_names"],
+            "filename": item["filename"],
+            "size": len(item["bytes"]),
+            "b64": base64.b64encode(item["bytes"]).decode("ascii"),
+        })
+    return json.dumps({"status": "ok", "files": files})
 
 
 def _make_sample_plate_png(size: int = 240) -> bytes:
@@ -1624,6 +1664,52 @@ self.addEventListener("message", async (event) => {
           filename,
           message: err instanceof Error ? err.message : String(err),
         },
+      });
+    }
+    return;
+  }
+
+  if (msg.type === "noams_single") {
+    const { id, filename, buffer, slot } = msg;
+    try {
+      const pyodide = await ensurePyodide();
+      const fn = pyodide.globals.get("noams_single_bytes");
+      const tupleProxy = fn(filename, new Uint8Array(buffer), Number(slot || 1));
+      try {
+        const payload = JSON.parse(tupleProxy.get(0));
+        const outProxy = tupleProxy.get(1);
+        const outU8 = outProxy.toJs({ create_proxies: false });
+        outProxy.destroy();
+        const copy = new Uint8Array(outU8.byteLength);
+        copy.set(outU8);
+        self.postMessage({ type: "result", id, payload, buffer: copy.buffer }, [copy.buffer]);
+      } finally {
+        tupleProxy.destroy();
+        fn.destroy();
+      }
+    } catch (err) {
+      self.postMessage({
+        type: "result",
+        id,
+        payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return;
+  }
+
+  if (msg.type === "noams_split") {
+    const { id, filename, buffer } = msg;
+    try {
+      const pyodide = await ensurePyodide();
+      const fn = pyodide.globals.get("noams_split_bytes");
+      const jsonText = fn(filename, new Uint8Array(buffer));
+      fn.destroy();
+      self.postMessage({ type: "result", id, payload: JSON.parse(jsonText), buffer: null });
+    } catch (err) {
+      self.postMessage({
+        type: "result",
+        id,
+        payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
       });
     }
   }
