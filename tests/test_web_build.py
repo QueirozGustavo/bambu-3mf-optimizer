@@ -615,3 +615,29 @@ def test_worker_bridge_slice_preview_and_hide_lines():
     assert sp["layer_height"] == 0.12
     assert sp["layers"] > 100
     assert sp["hide_lines"] == "smooth"
+
+def test_cut_into_multiparts_planar_z_and_worker():
+    from bambu3mf_optimizer import noams
+
+    bridge = _load_worker_bridge()
+    sample_bytes = bridge["make_sample_3mf"]()
+
+    parts = noams.cut_into_multiparts(sample_bytes, parts_count=3, axis="z", source_filename="tower.3mf", no_ams=True)
+    assert len(parts) == 3
+    for idx, part in enumerate(parts, start=1):
+        assert part["part_index"] == idx
+        assert part["total_parts"] == 3
+        assert part["axis"] == "Z"
+        assert part["filename"] == f"tower_parte{idx}_Z.3mf"
+        assert part["preview_png"].startswith(b"\x89PNG\r\n\x1a\n")
+        assert part["dims"]["z"] > 5.0
+        with zipfile.ZipFile(io.BytesIO(part["bytes"])) as zf:
+            assert zf.testzip() is None
+            cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+            assert cfg["enable_prime_tower"] == "0"
+
+    # Worker bridge smoke check
+    cut_payload = json.loads(bridge["noams_cut_bytes"]("tower.3mf", sample_bytes, 2, "x", True))
+    assert cut_payload["status"] == "ok"
+    assert len(cut_payload["files"]) == 2
+    assert cut_payload["files"][0]["preview_data_url"].startswith("data:image/png;base64,")
