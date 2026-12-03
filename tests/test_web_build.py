@@ -38,6 +38,8 @@ def test_build_pages_outputs_complete_bundle(tmp_path: Path):
         "styles.css",
         "app.js",
         "worker.js",
+        "assets/logo.png",
+        "assets/logo-mark.png",
         ".nojekyll",
         "python/bambu3mf_optimizer/__init__.py",
         "python/bambu3mf_optimizer/geometry.py",

@@ -3,16 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Bambu 3MF Optimizer — Bed-Slinger Quality &amp; Stability</title>
+    <title>Sala de Máquinas 3D — Bambu 3MF Optimizer</title>
     <meta
       name="description"
-      content="Inspect, diagnose, and optimize Bambu Studio .3mf projects for crisp surface finish and rock-solid stability on Bambu Lab A1 / A1 mini printers — running 100% locally in your browser."
+      content="Inspect, orient, auto-paint, and optimize Bambu Studio .3mf projects for Bambu Lab A1 / A1 mini printers — running 100% locally in your browser by Sala de Máquinas 3D."
     />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2319212a'/%3E%3Cpath d='M16 6l-9 5v10l9 5 9-5V11l-9-5zm0 10l9-5m-9 5v10m0-10l-9-5' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
-    />
+    <link rel="icon" type="image/png" href="./assets/logo-mark.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -24,15 +20,18 @@
   <body>
     <header class="site-header">
       <div class="page-shell header-inner">
-        <a class="brand" href="./" aria-label="Bambu 3MF Optimizer Home">
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3L4 7.5v9L12 21l8-4.5v-9L12 3z" />
-              <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5" />
-            </svg>
+        <a class="brand" href="./" aria-label="Sala de Máquinas 3D — Bambu 3MF Optimizer Home">
+          <img
+            class="brand-logo-mark"
+            src="./assets/logo-mark.png"
+            alt="Sala de Máquinas 3D mark"
+            width="34"
+            height="34"
+          />
+          <span class="brand-wordmark">
+            <span class="brand-name">Sala de Máquinas <span class="brand-name-accent">3D</span></span>
+            <span class="brand-subtitle-tag">3MF Optimizer</span>
           </span>
-          <span class="brand-name">Bambu 3MF Optimizer</span>
-          <span class="brand-version">v0.1.0</span>
         </a>
 
         <div class="header-meta">
@@ -53,50 +52,79 @@
     </header>
 
     <main class="page-shell">
-      <section class="intro">
-        <h1>Optimize Bambu Studio <code>.3mf</code> projects</h1>
-        <p>
-          Drop one or more Bambu Studio project files to inspect slicing settings, fix bed-slinger stability risks
-          (Bambu Lab A1 / A1 mini + AMS), and download a verified <code>_optimized.3mf</code> — directly in your
-          browser with zero uploads.
-        </p>
+      <section class="hero" aria-label="Overview">
+        <div class="hero-copy">
+          <p class="hero-eyebrow">Bambu Studio · A1 / A1 mini + AMS</p>
+          <h1>Prepare <code>.3mf</code> projects for clean, rock-solid prints</h1>
+          <p>
+            Inspect slicing settings, fix bed-slinger stability risks, measure multi-part heights, check best print
+            orientation, and optionally auto-paint from a reference image — 100% locally in your browser.
+          </p>
+          <ol class="hero-steps">
+            <li><span class="step-num">1</span> Pick a print focus</li>
+            <li><span class="step-num">2</span> Drop your <code>.3mf</code></li>
+            <li><span class="step-num">3</span> Download &amp; slice in Bambu Studio</li>
+          </ol>
+        </div>
+
+        <div class="hero-brand-card" aria-hidden="true">
+          <img
+            class="hero-logo-full"
+            src="./assets/logo.png"
+            alt="Sala de Máquinas 3D logo"
+            width="124"
+            height="127"
+          />
+        </div>
       </section>
 
       <section class="workbench" aria-label="3MF Optimizer Workbench">
         <div class="profile-bar" aria-label="Print focus profile">
           <div class="profile-bar-header">
-            <span class="profile-bar-title">Print Focus</span>
+            <span class="profile-bar-title">1 · Print Focus</span>
             <span class="profile-bar-guarantee">
-              All modes guarantee collision-free gyroid infill, calibrated tree supports, z-hop &amp; safe bed adhesion
+              Every mode guarantees gyroid infill, calibrated tree supports, z-hop &amp; bed adhesion
             </span>
           </div>
           <div class="profile-grid" role="radiogroup" aria-label="Choose print focus">
             <label class="profile-card" for="profile-quality">
               <input id="profile-quality" type="radio" name="print-profile" value="quality" checked />
               <span class="profile-card-body">
-                <span class="profile-card-name">Quality</span>
-                <span class="profile-card-desc">60 mm/s outer · crisp details &amp; sheen</span>
+                <span class="profile-card-top">
+                  <span class="profile-card-name">Quality</span>
+                  <span class="profile-radio-dot" aria-hidden="true"></span>
+                </span>
+                <span class="profile-card-desc">60 mm/s outer · crisp details &amp; uniform sheen</span>
               </span>
             </label>
             <label class="profile-card" for="profile-balanced">
               <input id="profile-balanced" type="radio" name="print-profile" value="balanced" />
               <span class="profile-card-body">
-                <span class="profile-card-name">Balanced</span>
-                <span class="profile-card-desc">120 mm/s outer · clean &amp; faster</span>
+                <span class="profile-card-top">
+                  <span class="profile-card-name">Balanced</span>
+                  <span class="profile-radio-dot" aria-hidden="true"></span>
+                </span>
+                <span class="profile-card-desc">120 mm/s outer · clean surface &amp; faster print</span>
               </span>
             </label>
             <label class="profile-card" for="profile-speed">
               <input id="profile-speed" type="radio" name="print-profile" value="speed" />
               <span class="profile-card-body">
-                <span class="profile-card-name">Speed / Time</span>
-                <span class="profile-card-desc">160 mm/s outer · fastest safe print</span>
+                <span class="profile-card-top">
+                  <span class="profile-card-name">Speed / Time</span>
+                  <span class="profile-radio-dot" aria-hidden="true"></span>
+                </span>
+                <span class="profile-card-desc">160 mm/s outer · shortest safe bed-slinger print</span>
               </span>
             </label>
             <label class="profile-card" for="profile-strength">
               <input id="profile-strength" type="radio" name="print-profile" value="strength" />
               <span class="profile-card-body">
-                <span class="profile-card-name">Strength</span>
-                <span class="profile-card-desc">4 walls · 25% gyroid · functional</span>
+                <span class="profile-card-top">
+                  <span class="profile-card-name">Strength</span>
+                  <span class="profile-radio-dot" aria-hidden="true"></span>
+                </span>
+                <span class="profile-card-desc">4 walls · 25% gyroid · mechanical durability</span>
               </span>
             </label>
           </div>
@@ -119,7 +147,7 @@
           />
           <div class="dropzone-inner">
             <div class="dropzone-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="17 8 12 3 7 8" />
                 <line x1="12" y1="3" x2="12" y2="15" />
@@ -127,7 +155,7 @@
             </div>
             <div class="dropzone-title">Drop Bambu Studio .3mf files here</div>
             <div class="dropzone-subtitle">
-              Multiple files supported · Pre-sliced <code>.gcode.3mf</code> files are skipped automatically
+              Multiple files supported · Drop an optional picture alongside to auto-paint · <code>.gcode.3mf</code> skipped
             </div>
             <div class="dropzone-actions">
               <button id="btn-browse" class="btn btn-primary" type="button">
@@ -229,30 +257,35 @@
         </div>
 
         <div class="options-bar" aria-label="Optimization options">
-          <label class="option-toggle" for="opt-preserve-manual">
-            <input id="opt-preserve-manual" type="checkbox" />
-            <span>Preserve manual supports <code>tree(manual)</code></span>
-          </label>
-          <label class="option-toggle" for="opt-analyze-geometry">
-            <input id="opt-analyze-geometry" type="checkbox" checked />
-            <span>Analyze 3D mesh geometry</span>
-          </label>
-          <label class="option-toggle" for="opt-dry-run">
-            <input id="opt-dry-run" type="checkbox" />
-            <span>Preview only (dry run)</span>
-          </label>
-          <span class="options-divider" aria-hidden="true"></span>
-          <label class="option-toggle" for="opt-auto-orient">
-            <input id="opt-auto-orient" type="checkbox" />
-            <span>Auto-rotate for best orientation</span>
-          </label>
-          <label class="paint-select-group" for="opt-orient-goal">
-            <span>Goal</span>
-            <select id="opt-orient-goal" class="axis-select">
-              <option value="hide_front" selected>Hide supports on front (-Y)</option>
-              <option value="min_supports">Min supports &amp; max stability</option>
-            </select>
-          </label>
+          <div class="options-group">
+            <span class="options-group-label">Orientation</span>
+            <label class="option-toggle" for="opt-auto-orient">
+              <input id="opt-auto-orient" type="checkbox" />
+              <span>Auto-rotate for best orientation</span>
+            </label>
+            <label class="paint-select-group" for="opt-orient-goal">
+              <span>Goal</span>
+              <select id="opt-orient-goal" class="axis-select">
+                <option value="hide_front" selected>Hide supports on front (-Y)</option>
+                <option value="min_supports">Min supports &amp; max stability</option>
+              </select>
+            </label>
+          </div>
+          <div class="options-group">
+            <span class="options-group-label">Slicing</span>
+            <label class="option-toggle" for="opt-preserve-manual">
+              <input id="opt-preserve-manual" type="checkbox" />
+              <span>Preserve manual supports <code>tree(manual)</code></span>
+            </label>
+            <label class="option-toggle" for="opt-analyze-geometry">
+              <input id="opt-analyze-geometry" type="checkbox" checked />
+              <span>Analyze 3D mesh geometry</span>
+            </label>
+            <label class="option-toggle" for="opt-dry-run">
+              <input id="opt-dry-run" type="checkbox" />
+              <span>Preview only (dry run)</span>
+            </label>
+          </div>
         </div>
       </section>
 
@@ -284,21 +317,21 @@
           <h2>100% Local in Your Browser</h2>
           <p>
             Runs the exact Python optimizer locally via WebAssembly (Pyodide). Your <code>.3mf</code> meshes and
-            projects are never sent to any server.
+            reference images never leave your device.
           </p>
         </div>
         <div class="guarantee-item">
-          <h2>Byte-for-Byte Verified</h2>
+          <h2>Verified Archive Integrity</h2>
           <p>
-            Only <code>Metadata/project_settings.config</code> is updated. Meshes, AMS painting, plates, and thumbnails
-            are copied verbatim and verified by CRC.
+            Every output passes <code>zipfile.testzip()</code>, JSON validation, and CRC verification. Original files
+            are never overwritten.
           </p>
         </div>
         <div class="guarantee-item">
           <h2>Bambu Studio Ready</h2>
           <p>
-            Every modified setting is synced into <code>different_settings_to_system</code> so Bambu Studio highlights
-            the exact changes when you open the file.
+            Modified settings sync into <code>different_settings_to_system</code> so Bambu Studio highlights every
+            adjustment when you open the file.
           </p>
         </div>
       </section>
@@ -306,6 +339,10 @@
 
     <footer class="site-footer">
       <div class="page-shell footer-inner">
+        <span class="footer-brand">
+          <img src="./assets/logo-mark.png" alt="" width="22" height="22" aria-hidden="true" />
+          <span>Sala de Máquinas 3D</span>
+        </span>
         <span>Open the downloaded <code>_optimized.3mf</code> in Bambu Studio and slice as usual.</span>
         <span>
           MIT License ·
@@ -314,7 +351,7 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            QueirozGustavo/bambu-3mf-optimizer
+            GitHub
           </a>
         </span>
       </div>
