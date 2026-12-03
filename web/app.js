@@ -993,9 +993,14 @@ function renderResultCard(payload, outBuffer, record = true) {
     })
   );
 
-  // NEW: AMS Material Compatibility Matrix
+  // AMS Material Compatibility Matrix
   if (matRep && (matRep.slots || []).length > 0) {
     card.append(buildMaterialPanel(matRep));
+  }
+
+  // No-AMS Converter & Color Splitter
+  if (payload.noams && payload.noams.is_multicolor && outBuffer) {
+    card.append(buildNoAmsPanel(payload.noams, outBuffer, payload.filename || displayName));
   }
 
   // Geometry & Nozzle Advisor
@@ -1212,6 +1217,165 @@ function buildMaterialPanel(matRep) {
   } else {
     panel.append(el("p", "mat-ok-text", t("matAllGood")));
   }
+  return panel;
+}
+
+function b64ToUint8(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function buildNoAmsPanel(noamsInfo, sourceBuf, filename) {
+  const panel = el("div", "noams-panel");
+  const head = el("div", "panel-head-row");
+  const titleWrap = el("span", "panel-head-title");
+  titleWrap.append(el("span", "", t("noamsTitle")));
+
+  const groups = noamsInfo.color_groups || [];
+  const swaps = noamsInfo.layer_swaps || [];
+  let badgeText = t("noamsSingleBadge");
+  if (noamsInfo.can_split_parts) {
+    badgeText = t("noamsSplitBadge", { n: groups.length });
+  } else if (swaps.length > 0) {
+    badgeText = t("noamsLayerBadge", { n: swaps.length });
+  }
+  head.append(titleWrap, el("span", "status-tag status-tag--ok", badgeText));
+  panel.append(head);
+
+  panel.append(
+    el("p", "noams-desc", noamsInfo.can_split_parts ? t("noamsSplitDesc") : t("noamsPaintedDesc"))
+  );
+
+  const actionsRow = el("div", "noams-actions");
+  const filesOut = el("div", "noams-files-list");
+  filesOut.hidden = true;
+
+  if (noamsInfo.can_split_parts) {
+    const splitBtn = el("button", "btn btn-primary btn-sm", t("noamsSplitBtn", { n: groups.length }));
+    splitBtn.type = "button";
+    splitBtn.addEventListener("click", async () => {
+      splitBtn.disabled = true;
+      const origText = splitBtn.textContent;
+      splitBtn.textContent = t("noamsWorking");
+      try {
+        const copy = sourceBuf.slice(0);
+        const { payload } = await sendJob(
+          { type: "noams_split", filename, buffer: copy },
+          [copy]
+        );
+        if (payload && payload.status === "ok" && Array.isArray(payload.files) && payload.files.length > 0) {
+          filesOut.replaceChildren();
+          const builtUrls = [];
+          for (const f of payload.files) {
+            const bytes = b64ToUint8(f.b64);
+            const url = URL.createObjectURL(new Blob([bytes], { type: "model/3mf" }));
+            downloadables.push({ filename: f.filename, url });
+            builtUrls.push({ filename: f.filename, url });
+
+            const row = el("div", "noams-file-row");
+            const left = el("div", "noams-file-info");
+            const dot = el("span", f.color ? "ams-dot" : "ams-dot ams-dot--unknown");
+            if (f.color) dot.style.backgroundColor = f.color;
+            left.append(
+              dot,
+              el("strong", "noams-file-name", f.filename),
+              el("span", "part-tag", `${f.material} · ${t("noamsPartsCount", { n: f.part_count })}`)
+            );
+            const dlBtn = el("button", "btn btn-secondary btn-sm", t("btnDownload"));
+            dlBtn.type = "button";
+            dlBtn.addEventListener("click", () => triggerDownload(url, f.filename));
+            row.append(left, dlBtn);
+            filesOut.append(row);
+          }
+          if (builtUrls.length > 1) {
+            const allBtn = el(
+              "button",
+              "btn btn-primary btn-sm noams-dl-all",
+              t("noamsDownloadAllColors", { n: builtUrls.length })
+            );
+            allBtn.type = "button";
+            allBtn.addEventListener("click", () => {
+              builtUrls.forEach((item, idx) => {
+                setTimeout(() => triggerDownload(item.url, item.filename), idx * 180);
+              });
+            });
+            filesOut.append(allBtn);
+          }
+          filesOut.hidden = false;
+        }
+      } finally {
+        splitBtn.disabled = false;
+        splitBtn.textContent = origText;
+      }
+    });
+    actionsRow.append(splitBtn);
+  }
+
+  const singleBtn = el("button", "btn btn-secondary btn-sm", t("noamsSingleBtn"));
+  singleBtn.type = "button";
+  singleBtn.addEventListener("click", async () => {
+    singleBtn.disabled = true;
+    const origText = singleBtn.textContent;
+    singleBtn.textContent = t("noamsWorking");
+    try {
+      const copy = sourceBuf.slice(0);
+      const { payload, buffer } = await sendJob(
+        { type: "noams_single", filename, buffer: copy, slot: 1 },
+        [copy]
+      );
+      if (payload && payload.status === "ok" && buffer) {
+        const url = URL.createObjectURL(new Blob([buffer], { type: "model/3mf" }));
+        downloadables.push({ filename: payload.filename, url });
+        triggerDownload(url, payload.filename);
+      }
+    } finally {
+      singleBtn.disabled = false;
+      singleBtn.textContent = origText;
+    }
+  });
+  actionsRow.append(singleBtn);
+  panel.append(actionsRow, filesOut);
+
+  if (swaps.length > 0) {
+    const swapsWrap = el("div", "noams-swaps-box");
+    swapsWrap.append(
+      el("div", "pricing-subcard-title", t("noamsSwapsTitle")),
+      el("p", "noams-swaps-tip", t("noamsSwapsTip"))
+    );
+    const table = el("table", "sheet-table");
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    for (const h of [t("noamsColLayer"), t("noamsColZ"), t("noamsColSwap")]) {
+      hr.append(el("th", "", h));
+    }
+    thead.append(hr);
+    table.append(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const s of swaps) {
+      const tr = document.createElement("tr");
+      tr.append(
+        el("td", "crm-mono crm-strong", `#${s.layer}`),
+        el("td", "crm-mono", `${Number(s.z_mm).toFixed(2)} mm`)
+      );
+      const tdCol = el("td");
+      const wrap = el("span", "noams-swap-chip");
+      const dot = el("span", s.to_color ? "ams-dot" : "ams-dot ams-dot--unknown");
+      if (s.to_color) dot.style.backgroundColor = s.to_color;
+      wrap.append(dot, el("span", "", `Slot #${s.to_slot} · ${s.to_material}${s.to_color ? ` (${s.to_color})` : ""}`));
+      tdCol.append(wrap);
+      tr.append(tdCol);
+      tbody.append(tr);
+    }
+    table.append(tbody);
+    swapsWrap.append(table);
+    panel.append(swapsWrap);
+  }
+
   return panel;
 }
 

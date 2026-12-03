@@ -54,6 +54,7 @@ def test_build_pages_outputs_complete_bundle(tmp_path: Path):
         "python/bambu3mf_optimizer/estimate.py",
         "python/bambu3mf_optimizer/geometry.py",
         "python/bambu3mf_optimizer/materials.py",
+        "python/bambu3mf_optimizer/noams.py",
         "python/bambu3mf_optimizer/optimizer.py",
         "python/bambu3mf_optimizer/report.py",
     ]:
@@ -496,3 +497,97 @@ def test_worker_bridge_allows_reuploading_optimized_3mf():
     assert third_payload["output_name"] == "jesus_sitting_AMS_optimized.3mf"
     assert len(third_payload["result"]["changes"]) > 0
     assert third_bytes != opt_bytes
+
+def test_noams_split_single_color_and_z_layer_swaps():
+    from bambu3mf_optimizer import noams
+
+    # Build a 2-object multicolor 3MF: base box (slot 1, Z 0..2) + top plaque (slot 2, Z 2..4)
+    model_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">'
+        "<resources>"
+        '<object id="1" type="model"><mesh><vertices>'
+        '<vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/>'
+        '<vertex x="0" y="0" z="2"/><vertex x="20" y="0" z="2"/><vertex x="20" y="20" z="2"/><vertex x="0" y="20" z="2"/>'
+        "</vertices><triangles>"
+        '<triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>'
+        '<triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>'
+        '<triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>'
+        "</triangles></mesh></object>"
+        '<object id="2" type="model"><mesh><vertices>'
+        '<vertex x="4" y="4" z="2"/><vertex x="16" y="4" z="2"/><vertex x="16" y="16" z="2"/><vertex x="4" y="16" z="2"/>'
+        '<vertex x="4" y="4" z="4"/><vertex x="16" y="4" z="4"/><vertex x="16" y="16" z="4"/><vertex x="4" y="16" z="4"/>'
+        "</vertices><triangles>"
+        '<triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>'
+        '<triangle v1="4" v2="5" v3="6"/><triangle v1="4" v2="6" v3="7"/>'
+        "</triangles></mesh></object>"
+        "</resources>"
+        "<build>"
+        '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>'
+        '<item objectid="2" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>'
+        "</build></model>"
+    )
+    model_settings = (
+        '<?xml version="1.0" encoding="UTF-8"?><config>'
+        '<object id="1"><metadata key="name" value="Base"/><metadata key="extruder" value="1"/></object>'
+        '<object id="2"><metadata key="name" value="Letters"/><metadata key="extruder" value="2"/></object>'
+        "</config>"
+    )
+    cfg = {
+        "printer_model": "Bambu Lab A1",
+        "filament_type": ["PLA", "PLA"],
+        "filament_colour": ["#1C5F67", "#FFFFFF"],
+        "layer_height": "0.2",
+        "enable_prime_tower": "1",
+        "flush_into_support": "1",
+        "different_settings_to_system": ["", "", "", ""],
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("3D/3dmodel.model", model_xml)
+        zf.writestr("Metadata/model_settings.config", model_settings)
+        zf.writestr("Metadata/project_settings.config", json.dumps(cfg))
+    src_bytes = buf.getvalue()
+
+    with zipfile.ZipFile(io.BytesIO(src_bytes)) as zf:
+        info = noams.analyze_noams(zf, cfg)
+    assert info["is_multicolor"] is True
+    assert info["can_split_parts"] is True
+    assert len(info["color_groups"]) == 2
+    assert len(info["layer_swaps"]) >= 1
+    assert info["layer_swaps"][0]["to_slot"] == 2
+
+    # Split into 2 separate No-AMS .3mf files, each grounded to Z=0 and single-slot
+    parts = noams.split_by_color(src_bytes, "nameplate.3mf")
+    assert len(parts) == 2
+    assert parts[0]["filename"] == "nameplate_noams_cor1_PLA.3mf"
+    assert parts[1]["filename"] == "nameplate_noams_cor2_PLA.3mf"
+
+    # Verify slot 2 file has prime tower off, 1 filament, only objectid="2", and shifted down by -2 mm
+    with zipfile.ZipFile(io.BytesIO(parts[1]["bytes"])) as zf2:
+        cfg2 = json.loads(zf2.read("Metadata/project_settings.config").decode("utf-8"))
+        assert cfg2["enable_prime_tower"] == "0"
+        assert cfg2["filament_type"] == ["PLA"]
+        assert cfg2["filament_colour"] == ["#FFFFFF"]
+        root_xml2 = zf2.read("3D/3dmodel.model").decode("utf-8")
+        assert 'objectid="2"' in root_xml2
+        assert 'objectid="1"' not in root_xml2
+        assert "-2" in root_xml2
+
+    # Convert to single-color No-AMS
+    single_bytes = noams.convert_single_color(src_bytes, slot=1)
+    with zipfile.ZipFile(io.BytesIO(single_bytes)) as zfs:
+        cfgs = json.loads(zfs.read("Metadata/project_settings.config").decode("utf-8"))
+        assert cfgs["enable_prime_tower"] == "0"
+        assert cfgs["filament_type"] == ["PLA"]
+        ms = zfs.read("Metadata/model_settings.config").decode("utf-8")
+        assert 'value="2"' not in ms
+
+    # Worker bridge smoke check
+    bridge = _load_worker_bridge()
+    split_payload = json.loads(bridge["noams_split_bytes"]("nameplate.3mf", src_bytes))
+    assert split_payload["status"] == "ok"
+    assert len(split_payload["files"]) == 2
+    single_meta, single_out = bridge["noams_single_bytes"]("nameplate.3mf", src_bytes, 1)
+    assert json.loads(single_meta)["filename"] == "nameplate_noams_1cor.3mf"
+    assert len(single_out) > 100
