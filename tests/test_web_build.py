@@ -41,6 +41,7 @@ def test_build_pages_outputs_complete_bundle(tmp_path: Path):
         "pricing.js",
         "db.js",
         "crm.js",
+        "spools.js",
         "offer_pdf.js",
         "worker.js",
         "assets/logo.png",
