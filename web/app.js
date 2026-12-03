@@ -973,16 +973,15 @@ function renderResultCard(payload, outBuffer, record = true) {
   }
 
   // 3D Print Cost & Selling Price Calculator (auto-filled from .3mf)
-  card.append(
-    buildPricingPanel({
-      filename: payload.filename || displayName,
-      inspection: insp,
-      estimates: res.estimates,
-      profile: res.profile,
-      t,
-      getLang,
-    })
-  );
+  const pricingCtx = {
+    filename: payload.filename || displayName,
+    inspection: insp,
+    estimates: res.estimates,
+    profile: res.profile,
+  };
+  latestPricingContext = pricingCtx;
+  renderStandalonePricing();
+  card.append(buildPricingPanel({ ...pricingCtx, t, getLang }));
 
   // NEW: AMS Material Compatibility Matrix
   if (matRep && (matRep.slots || []).length > 0) {
@@ -1742,11 +1741,31 @@ if (resultFilter) {
   resultFilter.addEventListener("input", applyResultFilter);
 }
 
+const standalonePricingMount = document.getElementById("standalone-pricing-mount");
+let latestPricingContext = {
+  filename: "Peça 3D",
+  inspection: { printer: "Bambu Lab A1", material: "PLA" },
+  estimates: { profiles: { quality: { time_s: 16200, filament_g: 85.0, filament_m: 28.5 } }, bambu_slice: null },
+  profile: "quality",
+};
+
+function renderStandalonePricing() {
+  if (!standalonePricingMount) return;
+  standalonePricingMount.replaceChildren(
+    buildPricingPanel({
+      ...latestPricingContext,
+      t,
+      getLang,
+    })
+  );
+}
+
 for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
   langBtn.addEventListener("click", () => {
     const next = langBtn.getAttribute("data-lang-btn");
     if (next && next !== getLang()) {
       setLang(next);
+      renderStandalonePricing();
       if (renderedResults.length > 0) {
         rerenderAllCards();
       } else {
@@ -1756,8 +1775,9 @@ for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
   });
 }
 
-// Apply initial PT-BR / EN translations
+// Apply initial PT-BR / EN translations and mount standalone pricing calculator
 setLang(getLang());
+renderStandalonePricing();
 
 // Pre-warm Pyodide in the background shortly after initial paint
 window.addEventListener("load", () => {

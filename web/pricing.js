@@ -179,9 +179,11 @@ function el(tag, className, text) {
 export function buildPricingPanel({ filename, inspection, estimates, profile, t, getLang }) {
   const lang = getLang();
   const saved = loadSavedPrefs();
+  const savedMatPrices = (saved && saved.materialPrices) || {};
   const printerDef = detectPrinterDefaults(inspection && inspection.printer);
-  const matFamily = String((inspection && inspection.material) || "PLA").toUpperCase();
-  const defaultKg = saved.pricePerKg ?? MATERIAL_PRICES_BRL[matFamily] ?? 110;
+  const rawMat = String((inspection && inspection.material) || "PLA").toUpperCase();
+  const matFamily = MATERIAL_PRICES_BRL[rawMat] ? rawMat : "PLA";
+  const defaultKg = savedMatPrices[matFamily] ?? saved.pricePerKg ?? MATERIAL_PRICES_BRL[matFamily] ?? 110;
 
   // Prefer Bambu Studio pre-sliced numbers if present; otherwise use active profile geometric estimate
   const bambuSlice = estimates && estimates.bambu_slice;
@@ -206,7 +208,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     .replace(/[_-]+/g, " ");
 
   const state = {
-    mode: "quick",
+    mode: "full",
     material: matFamily,
     weightG: Number(initWeightG.toFixed(1)),
     hoursPart: initHours,
@@ -214,7 +216,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     pieces: 1,
     pricePerKg: defaultKg,
     targetPrice: "",
-    // Complete mode (persisted in localStorage)
+    // Studio & channel rates (persisted in localStorage)
     printerPrice: saved.printerPrice ?? printerDef.printerPrice,
     lifespanH: saved.lifespanH ?? 3000,
     watts: saved.watts ?? printerDef.watts,
@@ -227,6 +229,8 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     packaging: saved.packaging ?? 2.5,
     marginPct: saved.marginPct ?? 40,
     taxPct: saved.taxPct ?? 0,
+    directComm: saved.directComm ?? 0,
+    directFixed: saved.directFixed ?? 0,
     shopeeComm: saved.shopeeComm ?? 20,
     shopeeFixed: saved.shopeeFixed ?? 4.0,
     mlComm: saved.mlComm ?? 14,
@@ -264,22 +268,25 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
 
   const body = el("div", "pricing-body");
 
-  // Top mode switch (Rápido / Completo)
+  // Top mode switch (Rápido / Taxas e custos) + Reset defaults
   const topBar = el("div", "pricing-topbar");
   const modeSwitch = el("div", "lang-switch");
-  const btnQuick = el("button", "lang-btn is-active", t("priceModeQuick"));
+  const btnQuick = el("button", "lang-btn", t("priceModeQuick"));
   btnQuick.type = "button";
-  const btnFull = el("button", "lang-btn", t("priceModeFull"));
+  const btnFull = el("button", "lang-btn is-active", t("priceModeFull"));
   btnFull.type = "button";
   modeSwitch.append(btnQuick, btnFull);
   const quickNote = el("span", "pricing-quick-note", t("priceQuickNote"));
-  topBar.append(modeSwitch, quickNote);
+  const resetBtn = el("button", "parts-mini-link", t("priceResetDefaults"));
+  resetBtn.type = "button";
+  topBar.append(modeSwitch, quickNote, resetBtn);
   body.append(topBar);
 
-  // Quick Inputs Grid
+  // Quick Inputs Grid (Material, Filament R$/kg, Weight, Hours, Min, Target Price)
   const quickGrid = el("div", "pricing-inputs-grid");
+  const persistedInputs = new Map();
 
-  function makeNumField(labelText, key, { min = 0, step = "any", placeholder = "", persist = false } = {}) {
+  function makeNumField(labelText, key, { min = 0, step = "any", placeholder = "", persist = false, isMatPrice = false } = {}) {
     const wrap = el("label", "pricing-field");
     wrap.append(el("span", "pricing-field-label", labelText));
     const inp = document.createElement("input");
@@ -293,35 +300,63 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
       state[key] = inp.value === "" ? "" : Number(inp.value);
       if (persist && inp.value !== "") {
         const cur = loadSavedPrefs();
-        cur[key] = Number(inp.value);
+        if (isMatPrice) {
+          cur.materialPrices = { ...(cur.materialPrices || {}), [state.material]: Number(inp.value) };
+        } else {
+          cur[key] = Number(inp.value);
+        }
         savePrefs(cur);
       }
       recalc();
     });
+    if (persist) persistedInputs.set(key, inp);
     wrap.append(inp);
     return { wrap, inp };
   }
 
+  // Material selector with per-material saved R$/kg
+  const matWrap = el("label", "pricing-field");
+  matWrap.append(el("span", "pricing-field-label", t("priceMaterial")));
+  const matSel = document.createElement("select");
+  matSel.className = "pricing-input";
+  for (const mKey of Object.keys(MATERIAL_PRICES_BRL)) {
+    const opt = document.createElement("option");
+    opt.value = mKey;
+    opt.textContent = mKey;
+    if (mKey === state.material) opt.selected = true;
+    matSel.append(opt);
+  }
+  matWrap.append(matSel);
+
+  const fKg = makeNumField(t("pricePerKg"), "pricePerKg", { min: 0, step: "1", persist: true, isMatPrice: true });
   const fWeight = makeNumField(t("priceWeightG"), "weightG", { min: 0, step: "0.1" });
   const fHours = makeNumField(t("priceHours"), "hoursPart", { min: 0, step: "1" });
   const fMins = makeNumField(t("priceMinutes"), "minsPart", { min: 0, step: "1" });
-  const fKg = makeNumField(t("pricePerKg"), "pricePerKg", { min: 0, step: "1", persist: true });
-  const fPieces = makeNumField(t("pricePiecesPlate"), "pieces", { min: 1, step: "1" });
   const fTarget = makeNumField(t("priceTargetOpt"), "targetPrice", {
     min: 0,
     step: "0.5",
     placeholder: t("priceOptionalPh"),
   });
 
-  quickGrid.append(fWeight.wrap, fHours.wrap, fMins.wrap, fKg.wrap, fPieces.wrap, fTarget.wrap);
+  matSel.addEventListener("change", () => {
+    state.material = matSel.value;
+    const cur = loadSavedPrefs();
+    const mp = (cur && cur.materialPrices) || {};
+    state.pricePerKg = mp[state.material] ?? MATERIAL_PRICES_BRL[state.material] ?? 110;
+    fKg.inp.value = String(state.pricePerKg);
+    recalc();
+  });
+
+  quickGrid.append(matWrap, fKg.wrap, fWeight.wrap, fHours.wrap, fMins.wrap, fTarget.wrap);
   body.append(quickGrid);
 
-  // Complete-mode extra studio parameters (hidden in Quick mode)
+  // Full studio & channel rates grid (open by default so user can edit all rates immediately)
   const fullGrid = el("div", "pricing-full-grid");
-  fullGrid.hidden = true;
+  fullGrid.hidden = false;
   fullGrid.append(
     makeNumField(t("priceMarginPct"), "marginPct", { min: 0, step: "1", persist: true }).wrap,
     makeNumField(t("priceTaxPct"), "taxPct", { min: 0, step: "0.5", persist: true }).wrap,
+    makeNumField(t("pricePiecesPlate"), "pieces", { min: 1, step: "1" }).wrap,
     makeNumField(t("priceFailPct"), "failPct", { min: 0, step: "1", persist: true }).wrap,
     makeNumField(t("pricePackaging"), "packaging", { min: 0, step: "0.5", persist: true }).wrap,
     makeNumField(t("priceLaborHour"), "hourlyRate", { min: 0, step: "1", persist: true }).wrap,
@@ -330,8 +365,14 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     makeNumField(t("priceKwh"), "kwhRate", { min: 0, step: "0.05", persist: true }).wrap,
     makeNumField(t("priceWatts"), "watts", { min: 0, step: "5", persist: true }).wrap,
     makeNumField(t("pricePrinterVal"), "printerPrice", { min: 0, step: "100", persist: true }).wrap,
+    makeNumField(t("priceLifespanH"), "lifespanH", { min: 100, step: "100", persist: true }).wrap,
+    makeNumField(t("priceMaintH"), "maintPerH", { min: 0, step: "0.05", persist: true }).wrap,
+    makeNumField(t("priceDirectComm"), "directComm", { min: 0, step: "0.5", persist: true }).wrap,
+    makeNumField(t("priceDirectFixed"), "directFixed", { min: 0, step: "0.5", persist: true }).wrap,
     makeNumField(t("priceShopeeComm"), "shopeeComm", { min: 0, step: "0.5", persist: true }).wrap,
-    makeNumField(t("priceMlComm"), "mlComm", { min: 0, step: "0.5", persist: true }).wrap
+    makeNumField(t("priceShopeeFixed"), "shopeeFixed", { min: 0, step: "0.5", persist: true }).wrap,
+    makeNumField(t("priceMlComm"), "mlComm", { min: 0, step: "0.5", persist: true }).wrap,
+    makeNumField(t("priceMlFixed"), "mlFixed", { min: 0, step: "0.5", persist: true }).wrap
   );
   body.append(fullGrid);
 
@@ -346,6 +387,40 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     btnFull.classList.add("is-active");
     btnQuick.classList.remove("is-active");
     fullGrid.hidden = false;
+  });
+
+  resetBtn.addEventListener("click", () => {
+    try {
+      localStorage.removeItem(STUDIO_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    const defaults = {
+      pricePerKg: MATERIAL_PRICES_BRL[state.material] ?? 110,
+      printerPrice: printerDef.printerPrice,
+      lifespanH: 3000,
+      watts: printerDef.watts,
+      kwhRate: 0.95,
+      maintPerH: 0.11,
+      failPct: 5,
+      hourlyRate: 30,
+      prepMin: 5,
+      finishMin: 10,
+      packaging: 2.5,
+      marginPct: 40,
+      taxPct: 0,
+      directComm: 0,
+      directFixed: 0,
+      shopeeComm: 20,
+      shopeeFixed: 4.0,
+      mlComm: 14,
+      mlFixed: 6.0,
+    };
+    Object.assign(state, defaults);
+    for (const [k, inp] of persistedInputs.entries()) {
+      if (defaults[k] !== undefined) inp.value = String(defaults[k]);
+    }
+    recalc();
   });
 
   // Channel Price Cards (Venda direta, Shopee, Mercado Livre)
@@ -431,7 +506,13 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
   function recalc() {
     const totalHours = Math.max(0, (Number(state.hoursPart) || 0) + (Number(state.minsPart) || 0) / 60);
     const channelDefs = [
-      { id: "direct", labelPt: "Venda direta (Pix)", labelEn: "Direct sale (Pix)", commissionPct: 0, fixedFee: 0 },
+      {
+        id: "direct",
+        labelPt: "Venda direta (Pix)",
+        labelEn: "Direct sale (Pix)",
+        commissionPct: state.directComm,
+        fixedFee: state.directFixed,
+      },
       { id: "shopee", labelPt: "Shopee", labelEn: "Shopee", commissionPct: state.shopeeComm, fixedFee: state.shopeeFixed },
       {
         id: "ml",

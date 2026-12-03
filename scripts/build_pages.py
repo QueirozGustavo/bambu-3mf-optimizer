@@ -9,6 +9,7 @@ loads the exact repository implementation without duplicating code.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -16,6 +17,32 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
 PKG_DIR = ROOT / "bambu3mf_optimizer"
 PKG_FILES = ("__init__.py", "estimate.py", "geometry.py", "materials.py", "optimizer.py", "report.py")
+
+
+def _asset_version(output_dir: Path) -> str:
+    h = hashlib.sha256()
+    for rel in ("index.html", "styles.css", "app.js", "i18n.js", "pricing.js", "worker.js"):
+        p = output_dir / rel
+        if p.is_file():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:8]
+
+
+def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
+    index_path = output_dir / "index.html"
+    if index_path.is_file():
+        html = index_path.read_text(encoding="utf-8")
+        html = html.replace('href="./styles.css"', f'href="./styles.css?v={ver}"')
+        html = html.replace('src="./app.js"', f'src="./app.js?v={ver}"')
+        index_path.write_text(html, encoding="utf-8")
+
+    app_path = output_dir / "app.js"
+    if app_path.is_file():
+        js = app_path.read_text(encoding="utf-8")
+        js = js.replace('from "./i18n.js"', f'from "./i18n.js?v={ver}"')
+        js = js.replace('from "./pricing.js"', f'from "./pricing.js?v={ver}"')
+        js = js.replace('new Worker("./worker.js"', f'new Worker("./worker.js?v={ver}"')
+        app_path.write_text(js, encoding="utf-8")
 
 
 def build(output_dir: Path) -> Path:
@@ -38,6 +65,7 @@ def build(output_dir: Path) -> Path:
             raise FileNotFoundError(f"Missing package file: {src}")
         shutil.copy2(src, py_dest / name)
 
+    _stamp_cache_bust(output_dir, _asset_version(output_dir))
     (output_dir / ".nojekyll").write_text("", encoding="utf-8")
     return output_dir
 
