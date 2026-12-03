@@ -459,3 +459,37 @@ def test_worker_bridge_auto_brim_materials_and_estimates():
         cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
         assert cfg["brim_type"] == "outer_only"
         assert 5.0 <= float(cfg["brim_width"]) <= 8.0
+
+def test_worker_bridge_allows_reuploading_optimized_3mf():
+    bridge = _load_worker_bridge()
+    sample_bytes = bridge["make_sample_3mf"]()
+
+    # First pass produces an optimized .3mf
+    first_json, opt_bytes = bridge["optimize_bytes"](
+        "jesus_sitting_AMS.3mf", sample_bytes, False, False, True, "", None, False, "hide_front", "quality", False
+    )
+    first_payload = json.loads(first_json)
+    assert first_payload["status"] == "ok"
+    assert first_payload["output_name"] == "jesus_sitting_AMS_optimized.3mf"
+
+    # Re-uploading the already-optimized file with the same profile returns bytes directly (no re-optimize, no error)
+    second_json, second_bytes = bridge["optimize_bytes"](
+        "jesus_sitting_AMS_optimized.3mf", opt_bytes, False, False, True, "", None, False, "hide_front", "quality", False
+    )
+    second_payload = json.loads(second_json)
+    assert second_payload["status"] == "ok"
+    assert second_payload["already_optimized"] is True
+    assert second_payload["output_name"] == "jesus_sitting_AMS_optimized.3mf"
+    assert second_payload["result"]["changes"] == []
+    assert second_bytes == opt_bytes
+
+    # Re-uploading with a different profile (e.g. speed) applies the new profile cleanly without double suffix
+    third_json, third_bytes = bridge["optimize_bytes"](
+        "jesus_sitting_AMS_optimized.3mf", opt_bytes, False, False, True, "", None, False, "hide_front", "speed", False
+    )
+    third_payload = json.loads(third_json)
+    assert third_payload["status"] == "ok"
+    assert third_payload["already_optimized"] is False
+    assert third_payload["output_name"] == "jesus_sitting_AMS_optimized.3mf"
+    assert len(third_payload["result"]["changes"]) > 0
+    assert third_bytes != opt_bytes
