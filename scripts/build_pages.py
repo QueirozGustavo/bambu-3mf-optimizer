@@ -21,7 +21,7 @@ PKG_FILES = ("__init__.py", "estimate.py", "geometry.py", "materials.py", "optim
 
 def _asset_version(output_dir: Path) -> str:
     h = hashlib.sha256()
-    for rel in ("index.html", "styles.css", "app.js", "i18n.js", "pricing.js", "db.js", "crm.js", "worker.js"):
+    for rel in ("index.html", "styles.css", "app.js", "i18n.js", "pricing.js", "db.js", "crm.js", "offer_pdf.js", "worker.js"):
         p = output_dir / rel
         if p.is_file():
             h.update(p.read_bytes())
@@ -44,6 +44,7 @@ def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
             js = js.replace('from "./pricing.js"', f'from "./pricing.js?v={ver}"')
             js = js.replace('from "./db.js"', f'from "./db.js?v={ver}"')
             js = js.replace('from "./crm.js"', f'from "./crm.js?v={ver}"')
+            js = js.replace('from "./offer_pdf.js"', f'from "./offer_pdf.js?v={ver}"')
             js = js.replace('new Worker("./worker.js"', f'new Worker("./worker.js?v={ver}"')
             p.write_text(js, encoding="utf-8")
 

@@ -979,6 +979,7 @@ function renderResultCard(payload, outBuffer, record = true) {
     inspection: insp,
     estimates: res.estimates,
     profile: res.profile,
+    previewDataUrl: (plates[0] && plates[0].data_url) || "",
   };
   latestPricingContext = pricingCtx;
   renderStandalonePricing();
