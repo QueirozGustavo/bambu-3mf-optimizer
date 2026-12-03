@@ -9,6 +9,7 @@ import {
   t,
   translateMaterialIssue,
 } from "./i18n.js";
+import { buildCrmView } from "./crm.js";
 import { buildCostsSheet, buildPricingPanel } from "./pricing.js";
 
 const dropzone = document.getElementById("dropzone");
@@ -981,7 +982,15 @@ function renderResultCard(payload, outBuffer, record = true) {
   };
   latestPricingContext = pricingCtx;
   renderStandalonePricing();
-  card.append(buildPricingPanel({ ...pricingCtx, t, getLang, onOpenSheet: () => switchView("costs") }));
+  card.append(
+    buildPricingPanel({
+      ...pricingCtx,
+      t,
+      getLang,
+      onOpenSheet: () => switchView("costs"),
+      onOpenCrm: () => switchView("crm"),
+    })
+  );
 
   // NEW: AMS Material Compatibility Matrix
   if (matRep && (matRep.slots || []).length > 0) {
@@ -1743,7 +1752,9 @@ if (resultFilter) {
 
 const viewOptimizer = document.getElementById("view-optimizer");
 const viewCostsSheet = document.getElementById("view-costs-sheet");
+const viewCrm = document.getElementById("view-crm");
 const costsSheetMount = document.getElementById("costs-sheet-mount");
+const crmMount = document.getElementById("crm-mount");
 const standalonePricingMount = document.getElementById("standalone-pricing-mount");
 
 let activeView = "optimizer";
@@ -1762,6 +1773,7 @@ function renderStandalonePricing() {
       t,
       getLang,
       onOpenSheet: () => switchView("costs"),
+      onOpenCrm: () => switchView("crm"),
     })
   );
 }
@@ -1783,19 +1795,40 @@ function renderCostsSheet() {
   );
 }
 
+function renderCrmView() {
+  if (!crmMount) return;
+  crmMount.replaceChildren(
+    buildCrmView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => {
+        renderStandalonePricing();
+      },
+    })
+  );
+}
+
 function switchView(view) {
-  activeView = view === "costs" ? "costs" : "optimizer";
+  activeView = view === "costs" || view === "crm" ? view : "optimizer";
   if (viewOptimizer) viewOptimizer.hidden = activeView !== "optimizer";
   if (viewCostsSheet) viewCostsSheet.hidden = activeView !== "costs";
+  if (viewCrm) viewCrm.hidden = activeView !== "crm";
   if (activeView === "costs") {
     renderCostsSheet();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } else if (activeView === "crm") {
+    renderCrmView();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
     const isSheetLink = item.getAttribute("data-open-sheet") === "true";
+    const isCrmLink = item.getAttribute("data-open-crm") === "true";
     if (activeView === "costs") {
       item.classList.toggle("is-active", isSheetLink);
-    } else if (isSheetLink) {
+    } else if (activeView === "crm") {
+      item.classList.toggle("is-active", isCrmLink);
+    } else if (isSheetLink || isCrmLink) {
       item.classList.remove("is-active");
     }
   }
@@ -1806,7 +1839,10 @@ for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
     if (navItem.getAttribute("data-open-sheet") === "true") {
       e.preventDefault();
       switchView("costs");
-    } else if (activeView === "costs") {
+    } else if (navItem.getAttribute("data-open-crm") === "true") {
+      e.preventDefault();
+      switchView("crm");
+    } else if (activeView !== "optimizer") {
       switchView("optimizer");
     }
   });
@@ -1820,6 +1856,8 @@ for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
       renderStandalonePricing();
       if (activeView === "costs") {
         renderCostsSheet();
+      } else if (activeView === "crm") {
+        renderCrmView();
       }
       if (renderedResults.length > 0) {
         rerenderAllCards();
