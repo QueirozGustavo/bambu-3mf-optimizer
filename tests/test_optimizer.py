@@ -354,3 +354,112 @@ def test_geometry_detects_large_structural_part_and_recommends_06_nozzle(make_3m
     assert any("0.6 mm" in w for w in res.warnings)
 
 
+
+def test_auto_brim_applied_on_tall_tower_and_skipped_on_small_part(make_3mf):
+    tower = make_3mf("tall_tower.3mf", box=(10.0, 10.0, 90.0))
+
+    # Default (auto_brim=False): advisory only, warning emitted
+    advisory = process_file(tower, dry_run=True, auto_brim=False)
+    assert advisory.brim_advice is not None
+    assert advisory.brim_advice["needed"] is True
+    assert advisory.brim_advice["applied"] is False
+    assert 5.0 <= advisory.brim_advice["recommended_width"] <= 8.0
+    assert any("brim_type=outer_only" in w for w in advisory.warnings)
+
+    # With auto_brim=True: sets brim_type=outer_only & recommended width, suppresses warning
+    applied = process_file(tower, auto_brim=True)
+    assert applied.brim_advice["applied"] is True
+    out_cfg = settings_of(applied.output)
+    assert out_cfg["brim_type"] == "outer_only"
+    assert 5.0 <= float(out_cfg["brim_width"]) <= 8.0
+    assert any(c.key == "brim_type" for c in applied.changes)
+    assert any(c.key == "brim_width" for c in applied.changes)
+    assert not any("brim_type=outer_only" in w for w in applied.warnings)
+
+    # Small flat part does not need a brim
+    small = make_3mf("flat_tile.3mf", box=(40.0, 40.0, 8.0))
+    res_small = process_file(small, dry_run=True, auto_brim=True)
+    assert res_small.brim_advice["needed"] is False
+    assert res_small.brim_advice["applied"] is False
+
+
+def test_material_compatibility_matrix():
+    from bambu3mf_optimizer.materials import analyze_materials
+
+    # Single PLA -> ok
+    ok = analyze_materials({"filament_type": ["PLA"], "nozzle_temperature": ["220"], "textured_plate_temp": ["65"]}, [1], "Bambu Lab A1")
+    assert ok["status"] == "ok"
+    assert ok["issues"] == []
+
+    # PLA + PETG without support interface -> incompatible no_bond
+    bad = analyze_materials(
+        {"filament_type": ["PLA", "PETG"], "nozzle_temperature": ["220", "255"], "textured_plate_temp": ["65", "70"]},
+        [1, 2],
+        "Bambu Lab A1",
+    )
+    assert bad["status"] == "incompatible"
+    codes = {i["code"] for i in bad["issues"]}
+    assert "no_bond" in codes
+    assert "temp_gap" in codes
+
+    # PLA + PETG with PETG as support_interface_filament -> info interface_pair
+    sup = analyze_materials(
+        {"filament_type": ["PLA", "PETG"], "support_interface_filament": "2", "nozzle_temperature": ["220", "245"]},
+        [1, 2],
+        "Bambu Lab A1",
+    )
+    assert sup["status"] == "ok"
+    assert any(i["code"] == "interface_pair" for i in sup["issues"])
+
+    # ABS on open-frame A1 -> enclosure_needed
+    abs_rep = analyze_materials({"filament_type": ["ABS"]}, [1], "Bambu Lab A1")
+    assert abs_rep["status"] == "caution"
+    assert any(i["code"] == "enclosure_needed" for i in abs_rep["issues"])
+
+    # PLA-CF -> abrasive
+    cf_rep = analyze_materials({"filament_type": ["PLA-CF"]}, [1], "Bambu Lab A1")
+    assert cf_rep["status"] == "caution"
+    assert any(i["code"] == "abrasive" for i in cf_rep["issues"])
+
+    # TPU in multi-slot AMS -> tpu_ams
+    tpu_rep = analyze_materials({"filament_type": ["PLA", "TPU 95A"]}, [1, 2], "Bambu Lab A1")
+    assert any(i["code"] == "tpu_ams" for i in tpu_rep["issues"])
+
+
+def test_geometry_volume_and_profile_estimates(make_3mf, tmp_path):
+    from bambu3mf_optimizer.estimate import read_slice_info
+
+    cube = make_3mf("cube20.3mf", box=(20.0, 20.0, 20.0))
+    res = process_file(cube, dry_run=True, profile="quality")
+    assert len(res.parts) == 1
+    assert abs(res.parts[0].volume_mm3 - 8000.0) < 80.0
+    assert abs(res.parts[0].surface_mm2 - 2400.0) < 25.0
+
+    est = res.estimates
+    assert est is not None
+    profiles = est["profiles"]
+    assert set(profiles.keys()) == {"original", "quality", "balanced", "speed", "strength"}
+    assert profiles["speed"]["time_s"] < profiles["quality"]["time_s"]
+    assert profiles["strength"]["filament_g"] >= profiles["quality"]["filament_g"]
+    assert est["selected"] == "quality"
+
+    # slice_info.config parser
+    p = tmp_path / "sliced.3mf"
+    slice_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?><config>'
+        '<plate><metadata key="prediction" value="3600"/><metadata key="weight" value="42.5"/></plate>'
+        "</config>"
+    )
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", slice_xml)
+    with zipfile.ZipFile(p) as zf:
+        info = read_slice_info(zf)
+    assert info == {"time_s": 3600, "filament_g": 42.5, "plates": 1}
+
+
+def test_cli_auto_brim_flag(make_3mf):
+    from bambu3mf_optimizer.cli import main as cli_main
+
+    tower = make_3mf("cli_tower.3mf", box=(10.0, 10.0, 85.0))
+    rc = cli_main([str(tower), "--auto-brim", "--dry-run", "--json"])
+    assert rc == 0
