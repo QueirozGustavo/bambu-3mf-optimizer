@@ -5,7 +5,7 @@
 
 const PYODIDE_INDEX_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const PYODIDE_MJS_URL = `${PYODIDE_INDEX_URL}pyodide.mjs`;
-const PACKAGE_FILES = ["__init__.py", "geometry.py", "optimizer.py", "report.py"];
+const PACKAGE_FILES = ["__init__.py", "estimate.py", "geometry.py", "materials.py", "optimizer.py", "report.py"];
 
 const BRIDGE_PYTHON = `
 import base64
@@ -1113,6 +1113,7 @@ def optimize_bytes(
     auto_orient: bool = False,
     orient_goal: str = "hide_front",
     profile: str = "quality",
+    auto_brim: bool = False,
 ):
     safe_name = Path(filename).name or "project.3mf"
     if safe_name.lower().endswith(".gcode.3mf"):
@@ -1137,6 +1138,7 @@ def optimize_bytes(
                 dry_run=bool(dry_run),
                 analyze_geometry=bool(analyze_geometry),
                 profile=str(profile or "quality"),
+                auto_brim=bool(auto_brim),
             )
         except NotBambuProject as exc:
             return (
@@ -1622,7 +1624,8 @@ async function runOptimize(pyodide, id, filename, uint8Data, options = {}, paint
     paintGrid,
     Boolean(options.autoOrient),
     String(options.orientGoal || "hide_front"),
-    String(options.profile || "quality")
+    String(options.profile || "quality"),
+    Boolean(options.autoBrim)
   );
   try {
     const jsonText = tupleProxy.get(0);

@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Sala de Máquinas 3D — Bambu 3MF Optimizer</title>
+    <title>Sala de Máquinas 3D — Otimizador Bambu 3MF</title>
     <meta
       name="description"
-      content="Inspect, orient, auto-paint, and optimize Bambu Studio .3mf projects for Bambu Lab A1 / A1 mini printers — running 100% locally in your browser by Sala de Máquinas 3D."
+      content="Inspect, auto-brim, validate AMS materials, estimate print time, orient, auto-paint, and optimize Bambu Studio .3mf projects for Bambu Lab A1 / A1 mini — 100% locally in your browser by Sala de Máquinas 3D."
     />
     <link rel="icon" type="image/png" href="./assets/logo-mark.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -18,350 +18,523 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <header class="site-header">
-      <div class="page-shell header-inner">
-        <a class="brand" href="./" aria-label="Sala de Máquinas 3D — Bambu 3MF Optimizer Home">
-          <img
-            class="brand-logo-mark"
-            src="./assets/logo-mark.png"
-            alt="Sala de Máquinas 3D mark"
-            width="34"
-            height="34"
-          />
-          <span class="brand-wordmark">
-            <span class="brand-name">Sala de Máquinas <span class="brand-name-accent">3D</span></span>
-            <span class="brand-subtitle-tag">3MF Optimizer</span>
-          </span>
-        </a>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
 
-        <div class="header-meta">
-          <span id="engine-status" class="engine-status" data-state="idle" role="status" aria-live="polite">
-            <span class="engine-indicator" aria-hidden="true"></span>
-            <span id="engine-status-text">Python runtime idle</span>
-          </span>
+    <div class="mw-shell">
+      <!-- MakerWorld-style Left Navigation Rail -->
+      <aside id="mw-sidebar" class="mw-sidebar" aria-label="Primary navigation">
+        <div class="sidebar-header">
+          <a class="brand" href="./" aria-label="Sala de Máquinas 3D — Bambu 3MF Optimizer Home">
+            <img
+              class="brand-logo-mark"
+              src="./assets/logo-mark.png"
+              alt="Sala de Máquinas 3D mark"
+              width="34"
+              height="34"
+            />
+            <span class="brand-wordmark">
+              <span class="brand-name">Sala de Máquinas <span class="brand-name-accent">3D</span></span>
+              <span class="brand-subtitle-tag" data-i18n="brandSub">Otimizador 3MF</span>
+            </span>
+          </a>
+        </div>
+
+        <nav class="sidebar-nav">
+          <div class="sidebar-section-label" data-i18n="navSectionStudio">Estúdio</div>
+          <a class="nav-item is-active" href="#top" data-nav="home">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span data-i18n="navHome">Início</span>
+          </a>
+          <a class="nav-item" href="#workbench" data-nav="optimizer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            <span data-i18n="navOptimizer">Otimizador 3MF</span>
+          </a>
+
+          <div class="sidebar-section-label" data-i18n="navSectionTools">Ferramentas</div>
+          <a class="nav-item" href="#paint-panel" data-nav="paint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/></svg>
+            <span data-i18n="navPaint">Pintar por Foto</span>
+          </a>
+          <a class="nav-item" href="#options-bar" data-nav="orientation">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span data-i18n="navOrientation">Orientação 3D</span>
+          </a>
+          <a class="nav-item" href="#results-section" data-nav="nozzle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22l4-8V6H8v8l4 8z"/><line x1="8" y1="6" x2="16" y2="6"/><rect x="9" y="2" width="6" height="4"/></svg>
+            <span data-i18n="navNozzle">Bico &amp; Geometria</span>
+          </a>
+          <a class="nav-item" href="#results-section" data-nav="materials">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+            <span data-i18n="navMaterials">Materiais AMS</span>
+          </a>
+          <a class="nav-item" href="#results-section" data-nav="estimates">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span data-i18n="navEstimates">Tempo &amp; Filamento</span>
+          </a>
+        </nav>
+
+        <div class="sidebar-footer">
+          <p class="sidebar-privacy" data-i18n="navPrivacyNote">
+            100% local no navegador via WebAssembly. Seus arquivos nunca saem do dispositivo.
+          </p>
           <a
-            class="header-link"
+            class="sidebar-gh"
             href="https://github.com/QueirozGustavo/bambu-3mf-optimizer"
             target="_blank"
             rel="noopener noreferrer"
           >
-            GitHub
+            GitHub · MIT
           </a>
         </div>
-      </div>
-    </header>
+      </aside>
 
-    <main class="page-shell">
-      <section class="hero" aria-label="Overview">
-        <div class="hero-copy">
-          <p class="hero-eyebrow">Bambu Studio · A1 / A1 mini + AMS</p>
-          <h1>Prepare <code>.3mf</code> projects for clean, rock-solid prints</h1>
-          <p>
-            Inspect slicing settings, fix bed-slinger stability risks, measure multi-part heights, check best print
-            orientation, and optionally auto-paint from a reference image — 100% locally in your browser.
-          </p>
-          <ol class="hero-steps">
-            <li><span class="step-num">1</span> Pick a print focus</li>
-            <li><span class="step-num">2</span> Drop your <code>.3mf</code></li>
-            <li><span class="step-num">3</span> Download &amp; slice in Bambu Studio</li>
-          </ol>
-        </div>
+      <!-- Main Column -->
+      <div class="mw-content-col" id="top">
+        <!-- Sticky MakerWorld-style Top Bar -->
+        <header class="mw-topbar">
+          <div class="topbar-left">
+            <button
+              id="btn-menu-toggle"
+              class="icon-btn mobile-only"
+              type="button"
+              aria-label="Toggle navigation menu"
+              aria-expanded="false"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="18" x2="21" y2="18" />
+              </svg>
+            </button>
+            <a class="topbar-mobile-brand mobile-only" href="./">
+              <img src="./assets/logo-mark.png" alt="Sala de Máquinas 3D" width="28" height="28" />
+              <span>Sala de Máquinas 3D</span>
+            </a>
 
-        <div class="hero-brand-card" aria-hidden="true">
-          <img
-            class="hero-logo-full"
-            src="./assets/logo.png"
-            alt="Sala de Máquinas 3D logo"
-            width="124"
-            height="127"
-          />
-        </div>
-      </section>
-
-      <section class="workbench" aria-label="3MF Optimizer Workbench">
-        <div class="profile-bar" aria-label="Print focus profile">
-          <div class="profile-bar-header">
-            <span class="profile-bar-title">1 · Print Focus</span>
-            <span class="profile-bar-guarantee">
-              Every mode guarantees gyroid infill, calibrated tree supports, z-hop &amp; bed adhesion
-            </span>
+            <div class="topbar-search">
+              <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input
+                id="result-filter"
+                type="search"
+                class="search-input"
+                placeholder="Filtrar resultados por arquivo ou ajuste…"
+                data-i18n-placeholder="searchPlaceholder"
+                aria-label="Filter results"
+              />
+            </div>
           </div>
-          <div class="profile-grid" role="radiogroup" aria-label="Choose print focus">
-            <label class="profile-card" for="profile-quality">
-              <input id="profile-quality" type="radio" name="print-profile" value="quality" checked />
-              <span class="profile-card-body">
-                <span class="profile-card-top">
-                  <span class="profile-card-name">Quality</span>
-                  <span class="profile-radio-dot" aria-hidden="true"></span>
-                </span>
-                <span class="profile-card-desc">60 mm/s outer · crisp details &amp; uniform sheen</span>
-              </span>
-            </label>
-            <label class="profile-card" for="profile-balanced">
-              <input id="profile-balanced" type="radio" name="print-profile" value="balanced" />
-              <span class="profile-card-body">
-                <span class="profile-card-top">
-                  <span class="profile-card-name">Balanced</span>
-                  <span class="profile-radio-dot" aria-hidden="true"></span>
-                </span>
-                <span class="profile-card-desc">120 mm/s outer · clean surface &amp; faster print</span>
-              </span>
-            </label>
-            <label class="profile-card" for="profile-speed">
-              <input id="profile-speed" type="radio" name="print-profile" value="speed" />
-              <span class="profile-card-body">
-                <span class="profile-card-top">
-                  <span class="profile-card-name">Speed / Time</span>
-                  <span class="profile-radio-dot" aria-hidden="true"></span>
-                </span>
-                <span class="profile-card-desc">160 mm/s outer · shortest safe bed-slinger print</span>
-              </span>
-            </label>
-            <label class="profile-card" for="profile-strength">
-              <input id="profile-strength" type="radio" name="print-profile" value="strength" />
-              <span class="profile-card-body">
-                <span class="profile-card-top">
-                  <span class="profile-card-name">Strength</span>
-                  <span class="profile-radio-dot" aria-hidden="true"></span>
-                </span>
-                <span class="profile-card-desc">4 walls · 25% gyroid · mechanical durability</span>
-              </span>
-            </label>
-          </div>
-        </div>
 
-        <div
-          id="dropzone"
-          class="dropzone"
-          role="button"
-          tabindex="0"
-          aria-label="Drop .3mf files here or click to browse"
-        >
-          <input
-            id="file-input"
-            class="file-input-hidden"
-            type="file"
-            accept=".3mf"
-            multiple
-            aria-label="Choose .3mf files"
-          />
-          <div class="dropzone-inner">
-            <div class="dropzone-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <div class="topbar-right">
+            <button id="btn-topbar-upload" class="btn btn-primary btn-sm" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="17 8 12 3 7 8" />
                 <line x1="12" y1="3" x2="12" y2="15" />
               </svg>
+              <span data-i18n="quickUpload">Abrir .3mf</span>
+            </button>
+
+            <div class="lang-switch" role="group" aria-label="Language switcher">
+              <button class="lang-btn is-active" type="button" data-lang-btn="pt" aria-pressed="true">PT</button>
+              <button class="lang-btn" type="button" data-lang-btn="en" aria-pressed="false">EN</button>
             </div>
-            <div class="dropzone-title">Drop Bambu Studio .3mf files here</div>
-            <div class="dropzone-subtitle">
-              Multiple files supported · Drop an optional picture alongside to auto-paint · <code>.gcode.3mf</code> skipped
-            </div>
-            <div class="dropzone-actions">
-              <button id="btn-browse" class="btn btn-primary" type="button">
-                Select .3mf files
-              </button>
-              <button id="btn-sample" class="btn btn-secondary" type="button">
-                Try sample project
-              </button>
-            </div>
+
+            <span id="engine-status" class="engine-status" data-state="idle" role="status" aria-live="polite">
+              <span class="engine-indicator" aria-hidden="true"></span>
+              <span id="engine-status-text" data-i18n="engineIdle">Motor Python pronto</span>
+            </span>
+          </div>
+        </header>
+
+        <!-- MakerWorld-style Horizontal Category / Profile Pills Strip -->
+        <div class="mw-catbar" role="region" aria-label="Print focus quick switch">
+          <div class="catbar-inner">
+            <span class="catbar-label" data-i18n="catAll">Foco de Impressão:</span>
+            <button class="cat-pill is-active" type="button" data-cat-profile="quality" data-i18n="profileQuality">Qualidade</button>
+            <button class="cat-pill" type="button" data-cat-profile="balanced" data-i18n="profileBalanced">Equilibrado</button>
+            <button class="cat-pill" type="button" data-cat-profile="speed" data-i18n="profileSpeed">Velocidade</button>
+            <button class="cat-pill" type="button" data-cat-profile="strength" data-i18n="profileStrength">Resistência</button>
           </div>
         </div>
 
-        <div id="paint-panel" class="paint-panel" aria-label="Optional reference image auto-painter">
-          <input
-            id="image-input"
-            class="file-input-hidden"
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            aria-label="Choose optional reference image for auto-painting"
-          />
-
-          <div id="paint-empty" class="paint-bar-empty">
-            <div class="paint-bar-text">
-              <strong>Optional: Paint from reference picture</strong>
-              <span>Attach an image to auto-paint unpainted <code>.3mf</code> models into AMS filament colors</span>
+        <main class="mw-main">
+          <!-- Hero Banner -->
+          <section class="mw-hero" aria-label="Overview">
+            <div class="hero-copy">
+              <p class="hero-eyebrow" data-i18n="heroEyebrow">Bambu Studio · A1 / A1 mini + AMS</p>
+              <h1 data-i18n="heroTitle">Prepare projetos .3mf para impressões limpas e sem falhas</h1>
+              <p class="hero-desc" data-i18n="heroDesc">
+                Inspecione fatiamento, ative auto-brim em peças altas, valide materiais AMS, compare tempo e filamento por perfil, analise o bico ideal e pinte modelos a partir de uma foto — 100% local.
+              </p>
+              <div class="hero-cta-row">
+                <button id="btn-hero-browse" class="btn btn-primary" type="button" data-i18n="heroCtaPrimary">
+                  Selecionar arquivos .3mf
+                </button>
+                <button id="btn-hero-sample" class="btn btn-secondary" type="button" data-i18n="heroCtaSample">
+                  Testar projeto exemplo
+                </button>
+              </div>
             </div>
-            <button id="btn-attach-image" class="btn btn-secondary btn-sm" type="button">
-              Attach image
-            </button>
-          </div>
 
-          <div id="paint-active" class="paint-bar-active" hidden>
-            <div class="paint-top-row">
-              <div class="paint-source">
-                <img id="paint-preview-img" class="paint-preview-thumb" alt="Reference image preview" />
-                <div class="paint-source-info">
-                  <div id="paint-filename" class="paint-filename">reference.png</div>
-                  <div class="paint-source-sub">Quantized AMS projection · click any swatch below to edit color</div>
+            <div class="hero-brand-card" aria-hidden="true">
+              <img
+                class="hero-logo-full"
+                src="./assets/logo.png"
+                alt="Sala de Máquinas 3D logo"
+                width="132"
+                height="135"
+              />
+            </div>
+          </section>
+
+          <!-- MakerWorld-style Studio Tools Visual Grid -->
+          <section class="mw-explore" aria-label="Studio tools">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title" data-i18n="exploreHeading">Ferramentas do Estúdio</h2>
+                <p class="section-sub" data-i18n="exploreSub">Tudo o que você precisa antes de fatiar no Bambu Studio</p>
+              </div>
+            </div>
+            <div class="explore-grid">
+              <a class="explore-card" href="#workbench">
+                <div class="explore-thumb">
+                  <img src="./assets/card-optimize.webp" alt="" loading="lazy" width="360" height="270" />
+                  <span class="explore-badge" data-i18n="cardOptTag">Perfis &amp; Brim</span>
+                </div>
+                <div class="explore-body">
+                  <h3 data-i18n="cardOptTitle">Otimizador A1 / AMS</h3>
+                  <p data-i18n="cardOptDesc">Gyroid sem colisão, suportes árvore calibrados e auto-brim para peças altas.</p>
+                </div>
+              </a>
+
+              <a class="explore-card" href="#paint-panel">
+                <div class="explore-thumb">
+                  <img src="./assets/card-paint.webp" alt="" loading="lazy" width="360" height="270" />
+                  <span class="explore-badge" data-i18n="cardPaintTag">Multicor AMS</span>
+                </div>
+                <div class="explore-body">
+                  <h3 data-i18n="cardPaintTitle">Pintar por Referência</h3>
+                  <p data-i18n="cardPaintDesc">Anexe uma imagem para colorir modelos .3mf sem cor automaticamente.</p>
+                </div>
+              </a>
+
+              <a class="explore-card" href="#options-bar">
+                <div class="explore-thumb">
+                  <img src="./assets/card-orient.webp" alt="" loading="lazy" width="360" height="270" />
+                  <span class="explore-badge" data-i18n="cardOrientTag">Estabilidade</span>
+                </div>
+                <div class="explore-body">
+                  <h3 data-i18n="cardOrientTitle">Orientação Inteligente</h3>
+                  <p data-i18n="cardOrientDesc">Detecta overhangs e gira a peça para esconder suportes da face frontal.</p>
+                </div>
+              </a>
+
+              <a class="explore-card" href="#workbench">
+                <div class="explore-thumb">
+                  <img src="./assets/card-nozzle.webp" alt="" loading="lazy" width="360" height="270" />
+                  <span class="explore-badge" data-i18n="cardNozzleTag">Geometria &amp; Tempo</span>
+                </div>
+                <div class="explore-body">
+                  <h3 data-i18n="cardNozzleTitle">Bico &amp; Estimativas</h3>
+                  <p data-i18n="cardNozzleDesc">Recomenda bico 0.2/0.4/0.6 mm e estima tempo e filamento por perfil.</p>
+                </div>
+              </a>
+            </div>
+          </section>
+
+          <!-- Primary Optimization Workbench -->
+          <section id="workbench" class="workbench" aria-label="3MF Optimizer Workbench">
+            <div class="profile-bar" aria-label="Print focus profile">
+              <div class="profile-bar-header">
+                <span class="profile-bar-title" data-i18n="workbenchTitle">Bancada de Otimização</span>
+                <span class="profile-bar-guarantee" data-i18n="profileGuarantee">
+                  Todos os modos mantêm gyroid, suportes árvore calibrados, z-hop e adesão na mesa
+                </span>
+              </div>
+              <div class="profile-grid" role="radiogroup" aria-label="Choose print focus">
+                <label class="profile-card" for="profile-quality">
+                  <input id="profile-quality" type="radio" name="print-profile" value="quality" checked />
+                  <span class="profile-card-body">
+                    <span class="profile-card-top">
+                      <span class="profile-card-name" data-i18n="profileQuality">Qualidade</span>
+                      <span class="profile-radio-dot" aria-hidden="true"></span>
+                    </span>
+                    <span class="profile-card-desc" data-i18n="profileQualityDesc">60 mm/s parede externa · detalhes nítidos e brilho uniforme</span>
+                  </span>
+                </label>
+                <label class="profile-card" for="profile-balanced">
+                  <input id="profile-balanced" type="radio" name="print-profile" value="balanced" />
+                  <span class="profile-card-body">
+                    <span class="profile-card-top">
+                      <span class="profile-card-name" data-i18n="profileBalanced">Equilibrado</span>
+                      <span class="profile-radio-dot" aria-hidden="true"></span>
+                    </span>
+                    <span class="profile-card-desc" data-i18n="profileBalancedDesc">120 mm/s externa · ótimo acabamento com menos tempo</span>
+                  </span>
+                </label>
+                <label class="profile-card" for="profile-speed">
+                  <input id="profile-speed" type="radio" name="print-profile" value="speed" />
+                  <span class="profile-card-body">
+                    <span class="profile-card-top">
+                      <span class="profile-card-name" data-i18n="profileSpeed">Velocidade</span>
+                      <span class="profile-radio-dot" aria-hidden="true"></span>
+                    </span>
+                    <span class="profile-card-desc" data-i18n="profileSpeedDesc">160 mm/s externa · impressão mais rápida com segurança</span>
+                  </span>
+                </label>
+                <label class="profile-card" for="profile-strength">
+                  <input id="profile-strength" type="radio" name="print-profile" value="strength" />
+                  <span class="profile-card-body">
+                    <span class="profile-card-top">
+                      <span class="profile-card-name" data-i18n="profileStrength">Resistência</span>
+                      <span class="profile-radio-dot" aria-hidden="true"></span>
+                    </span>
+                    <span class="profile-card-desc" data-i18n="profileStrengthDesc">4 paredes · 25% gyroid · peças mecânicas robustas</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div
+              id="dropzone"
+              class="dropzone"
+              role="button"
+              tabindex="0"
+              aria-label="Drop .3mf files here or click to browse"
+            >
+              <input
+                id="file-input"
+                class="file-input-hidden"
+                type="file"
+                accept=".3mf"
+                multiple
+                aria-label="Choose .3mf files"
+              />
+              <div class="dropzone-inner">
+                <div class="dropzone-icon" aria-hidden="true">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                </div>
+                <div class="dropzone-title" data-i18n="dropTitle">Arraste arquivos .3mf do Bambu Studio aqui</div>
+                <div class="dropzone-subtitle" data-i18n="dropSub">
+                  Vários arquivos aceitos · Arraste uma imagem junto para pintar · .gcode.3mf ignorados
+                </div>
+                <div class="dropzone-actions">
+                  <button id="btn-browse" class="btn btn-primary" type="button" data-i18n="heroCtaPrimary">
+                    Selecionar arquivos .3mf
+                  </button>
+                  <button id="btn-sample" class="btn btn-secondary" type="button" data-i18n="heroCtaSample">
+                    Testar projeto exemplo
+                  </button>
                 </div>
               </div>
-              <div class="paint-source-actions">
-                <button id="btn-rerun-paint" class="btn btn-primary btn-sm" type="button" hidden>
-                  Re-paint loaded .3mf
+            </div>
+
+            <div id="paint-panel" class="paint-panel" aria-label="Optional reference image auto-painter">
+              <input
+                id="image-input"
+                class="file-input-hidden"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                aria-label="Choose optional reference image for auto-painting"
+              />
+
+              <div id="paint-empty" class="paint-bar-empty">
+                <div class="paint-bar-text">
+                  <strong data-i18n="paintOptTitle">Opcional: Pintar a partir de uma foto de referência</strong>
+                  <span data-i18n="paintOptDesc">Anexe uma imagem para colorir automaticamente modelos .3mf sem cor para o AMS</span>
+                </div>
+                <button id="btn-attach-image" class="btn btn-secondary btn-sm" type="button" data-i18n="btnAttachImg">
+                  Anexar imagem
                 </button>
-                <button id="btn-change-image" class="btn btn-secondary btn-sm" type="button">
-                  Change
-                </button>
-                <button id="btn-remove-image" class="btn btn-ghost btn-sm" type="button">
-                  Remove
-                </button>
+              </div>
+
+              <div id="paint-active" class="paint-bar-active" hidden>
+                <div class="paint-top-row">
+                  <div class="paint-source">
+                    <img id="paint-preview-img" class="paint-preview-thumb" alt="Reference image preview" />
+                    <div class="paint-source-info">
+                      <div id="paint-filename" class="paint-filename">reference.png</div>
+                      <div class="paint-source-sub" data-i18n="paintActiveSub">
+                        Projeção quantizada para AMS · clique em qualquer cor para editar
+                      </div>
+                    </div>
+                  </div>
+                  <div class="paint-source-actions">
+                    <button id="btn-rerun-paint" class="btn btn-primary btn-sm" type="button" hidden data-i18n="btnRepaint">
+                      Re-pintar .3mf carregados
+                    </button>
+                    <button id="btn-change-image" class="btn btn-secondary btn-sm" type="button" data-i18n="btnChange">
+                      Trocar
+                    </button>
+                    <button id="btn-remove-image" class="btn btn-ghost btn-sm" type="button" data-i18n="btnRemove">
+                      Remover
+                    </button>
+                  </div>
+                </div>
+
+                <div class="paint-controls-row">
+                  <label class="paint-select-group" for="paint-color-count">
+                    <span data-i18n="lblAmsColors">Cores AMS</span>
+                    <select id="paint-color-count" class="axis-select">
+                      <option value="2">2</option>
+                      <option value="3">3</option>
+                      <option value="4" selected>4 (1 AMS)</option>
+                      <option value="6">6</option>
+                      <option value="8">8 (2 AMS)</option>
+                    </select>
+                  </label>
+
+                  <label class="paint-select-group" for="paint-projection">
+                    <span data-i18n="lblProjection">Projeção</span>
+                    <select id="paint-projection" class="axis-select">
+                      <option value="front" selected data-i18n="projFront">Frontal (X–Z)</option>
+                      <option value="top" data-i18n="projTop">Superior (X–Y)</option>
+                      <option value="side" data-i18n="projSide">Lateral (Y–Z)</option>
+                    </select>
+                  </label>
+
+                  <label class="option-toggle" for="paint-mirror">
+                    <input id="paint-mirror" type="checkbox" checked />
+                    <span data-i18n="optMirror">Espelhar frente → verso</span>
+                  </label>
+
+                  <label class="option-toggle" for="paint-only-uncolored">
+                    <input id="paint-only-uncolored" type="checkbox" checked />
+                    <span data-i18n="optOnlyUncolored">Apenas se sem cor</span>
+                  </label>
+
+                  <label class="option-toggle" for="paint-autocrop">
+                    <input id="paint-autocrop" type="checkbox" checked />
+                    <span data-i18n="optAutocrop">Recortar fundo</span>
+                  </label>
+                </div>
+
+                <div class="paint-palette-bar">
+                  <span class="ams-strip-label" data-i18n="lblPalette">Paleta</span>
+                  <div id="paint-palette-list" class="paint-palette-list"></div>
+                  <button id="btn-reset-palette" class="parts-mini-link" type="button" data-i18n="btnResetColors">
+                    Redefinir cores
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div class="paint-controls-row">
-              <label class="paint-select-group" for="paint-color-count">
-                <span>AMS colors</span>
-                <select id="paint-color-count" class="axis-select">
-                  <option value="2">2 colors</option>
-                  <option value="3">3 colors</option>
-                  <option value="4" selected>4 colors (1 AMS)</option>
-                  <option value="6">6 colors</option>
-                  <option value="8">8 colors (2 AMS)</option>
-                </select>
-              </label>
-
-              <label class="paint-select-group" for="paint-projection">
-                <span>Projection</span>
-                <select id="paint-projection" class="axis-select">
-                  <option value="front" selected>Front (X–Z)</option>
-                  <option value="top">Top (X–Y)</option>
-                  <option value="side">Side (Y–Z)</option>
-                </select>
-              </label>
-
-              <label class="option-toggle" for="paint-mirror">
-                <input id="paint-mirror" type="checkbox" checked />
-                <span>Mirror front → back</span>
-              </label>
-
-              <label class="option-toggle" for="paint-only-uncolored">
-                <input id="paint-only-uncolored" type="checkbox" checked />
-                <span>Only if unpainted</span>
-              </label>
-
-              <label class="option-toggle" for="paint-autocrop">
-                <input id="paint-autocrop" type="checkbox" checked />
-                <span>Auto-crop background</span>
-              </label>
+            <div id="options-bar" class="options-bar" aria-label="Optimization options">
+              <div class="options-group">
+                <span class="options-group-label" data-i18n="grpStability">Estabilidade &amp; Orientação</span>
+                <label class="option-toggle" for="opt-auto-brim">
+                  <input id="opt-auto-brim" type="checkbox" />
+                  <span data-i18n="optAutoBrim">Auto-brim para peças altas (5–8 mm)</span>
+                </label>
+                <label class="option-toggle" for="opt-auto-orient">
+                  <input id="opt-auto-orient" type="checkbox" />
+                  <span data-i18n="optAutoOrient">Auto-rotacionar para melhor orientação</span>
+                </label>
+                <label class="paint-select-group" for="opt-orient-goal">
+                  <span data-i18n="lblGoal">Objetivo</span>
+                  <select id="opt-orient-goal" class="axis-select">
+                    <option value="hide_front" selected data-i18n="goalHideFront">Esconder suportes na frente (-Y)</option>
+                    <option value="min_supports" data-i18n="goalMinSupports">Mínimo de suportes e máxima estabilidade</option>
+                  </select>
+                </label>
+              </div>
+              <div class="options-group">
+                <span class="options-group-label" data-i18n="grpSlicing">Fatiamento</span>
+                <label class="option-toggle" for="opt-preserve-manual">
+                  <input id="opt-preserve-manual" type="checkbox" />
+                  <span data-i18n="optPreserveManual">Preservar suportes manuais tree(manual)</span>
+                </label>
+                <label class="option-toggle" for="opt-analyze-geometry">
+                  <input id="opt-analyze-geometry" type="checkbox" checked />
+                  <span data-i18n="optAnalyzeGeo">Analisar malha 3D (geometria, bico e tempo)</span>
+                </label>
+                <label class="option-toggle" for="opt-dry-run">
+                  <input id="opt-dry-run" type="checkbox" />
+                  <span data-i18n="optDryRun">Apenas prévia (dry run)</span>
+                </label>
+              </div>
             </div>
+          </section>
 
-            <div class="paint-palette-bar">
-              <span class="ams-strip-label">Palette</span>
-              <div id="paint-palette-list" class="paint-palette-list"></div>
-              <button id="btn-reset-palette" class="parts-mini-link" type="button">
-                Reset colors
-              </button>
+          <div id="progress-banner" class="progress-banner" role="status" aria-live="polite" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="progress-text">Carregando motor Python…</span>
+          </div>
+
+          <section id="results-section" class="results-section" aria-label="Optimization results" hidden>
+            <div class="results-toolbar">
+              <h2 id="results-heading" class="results-heading" data-i18n="resultsHeading">Resultados</h2>
+              <div class="results-toolbar-actions">
+                <button id="btn-rerun" class="btn btn-secondary btn-sm" type="button" hidden data-i18n="btnRerun">
+                  Re-executar com opções atuais
+                </button>
+                <button id="btn-download-all" class="btn btn-primary btn-sm" type="button" hidden data-i18n="btnDownloadAll">
+                  Baixar todos otimizados
+                </button>
+                <button id="btn-clear" class="btn btn-ghost btn-sm" type="button" data-i18n="btnClear">
+                  Limpar
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
+            <div id="results-list" class="results-list"></div>
+          </section>
 
-        <div class="options-bar" aria-label="Optimization options">
-          <div class="options-group">
-            <span class="options-group-label">Orientation</span>
-            <label class="option-toggle" for="opt-auto-orient">
-              <input id="opt-auto-orient" type="checkbox" />
-              <span>Auto-rotate for best orientation</span>
-            </label>
-            <label class="paint-select-group" for="opt-orient-goal">
-              <span>Goal</span>
-              <select id="opt-orient-goal" class="axis-select">
-                <option value="hide_front" selected>Hide supports on front (-Y)</option>
-                <option value="min_supports">Min supports &amp; max stability</option>
-              </select>
-            </label>
-          </div>
-          <div class="options-group">
-            <span class="options-group-label">Slicing</span>
-            <label class="option-toggle" for="opt-preserve-manual">
-              <input id="opt-preserve-manual" type="checkbox" />
-              <span>Preserve manual supports <code>tree(manual)</code></span>
-            </label>
-            <label class="option-toggle" for="opt-analyze-geometry">
-              <input id="opt-analyze-geometry" type="checkbox" checked />
-              <span>Analyze 3D mesh geometry</span>
-            </label>
-            <label class="option-toggle" for="opt-dry-run">
-              <input id="opt-dry-run" type="checkbox" />
-              <span>Preview only (dry run)</span>
-            </label>
-          </div>
-        </div>
-      </section>
+          <section class="guarantees" aria-label="Safety and privacy guarantees">
+            <div class="guarantee-item">
+              <h2 data-i18n="g1Title">100% Local no Navegador</h2>
+              <p data-i18n="g1Desc">
+                Executa o otimizador Python localmente via WebAssembly (Pyodide). Seus arquivos .3mf e fotos nunca são enviados a servidores.
+              </p>
+            </div>
+            <div class="guarantee-item">
+              <h2 data-i18n="g2Title">Integridade Verificada</h2>
+              <p data-i18n="g2Desc">
+                Todo arquivo gerado passa por testzip(), validação JSON e verificação de CRC. O original nunca é sobrescrito.
+              </p>
+            </div>
+            <div class="guarantee-item">
+              <h2 data-i18n="g3Title">Pronto para o Bambu Studio</h2>
+              <p data-i18n="g3Desc">
+                As alterações são sincronizadas em different_settings_to_system para o Bambu Studio destacar cada ajuste ao abrir.
+              </p>
+            </div>
+          </section>
+        </main>
 
-      <div id="progress-banner" class="progress-banner" role="status" aria-live="polite" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <span id="progress-text">Starting Python engine…</span>
+        <footer class="site-footer">
+          <div class="footer-inner">
+            <span class="footer-brand">
+              <img src="./assets/logo-mark.png" alt="" width="20" height="20" aria-hidden="true" />
+              <span>Sala de Máquinas 3D</span>
+            </span>
+            <span data-i18n="footerTip">Abra o arquivo _optimized.3mf no Bambu Studio e fatie normalmente.</span>
+            <span>
+              MIT ·
+              <a
+                href="https://github.com/QueirozGustavo/bambu-3mf-optimizer"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                GitHub
+              </a>
+            </span>
+          </div>
+        </footer>
       </div>
-
-      <section id="results-section" class="results-section" aria-label="Optimization results" hidden>
-        <div class="results-toolbar">
-          <h2 id="results-heading" class="results-heading">Results</h2>
-          <div class="results-toolbar-actions">
-            <button id="btn-rerun" class="btn btn-secondary btn-sm" type="button" hidden>
-              Re-run with current options
-            </button>
-            <button id="btn-download-all" class="btn btn-primary btn-sm" type="button" hidden>
-              Download all optimized
-            </button>
-            <button id="btn-clear" class="btn btn-ghost btn-sm" type="button">
-              Clear
-            </button>
-          </div>
-        </div>
-        <div id="results-list" class="results-list"></div>
-      </section>
-
-      <section class="guarantees" aria-label="Safety and privacy guarantees">
-        <div class="guarantee-item">
-          <h2>100% Local in Your Browser</h2>
-          <p>
-            Runs the exact Python optimizer locally via WebAssembly (Pyodide). Your <code>.3mf</code> meshes and
-            reference images never leave your device.
-          </p>
-        </div>
-        <div class="guarantee-item">
-          <h2>Verified Archive Integrity</h2>
-          <p>
-            Every output passes <code>zipfile.testzip()</code>, JSON validation, and CRC verification. Original files
-            are never overwritten.
-          </p>
-        </div>
-        <div class="guarantee-item">
-          <h2>Bambu Studio Ready</h2>
-          <p>
-            Modified settings sync into <code>different_settings_to_system</code> so Bambu Studio highlights every
-            adjustment when you open the file.
-          </p>
-        </div>
-      </section>
-    </main>
-
-    <footer class="site-footer">
-      <div class="page-shell footer-inner">
-        <span class="footer-brand">
-          <img src="./assets/logo-mark.png" alt="" width="22" height="22" aria-hidden="true" />
-          <span>Sala de Máquinas 3D</span>
-        </span>
-        <span>Open the downloaded <code>_optimized.3mf</code> in Bambu Studio and slice as usual.</span>
-        <span>
-          MIT License ·
-          <a
-            href="https://github.com/QueirozGustavo/bambu-3mf-optimizer"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub
-          </a>
-        </span>
-      </div>
-    </footer>
+    </div>
 
     <dialog id="preview-dialog" class="preview-dialog" aria-labelledby="preview-dialog-title">
       <div class="preview-dialog-header">
         <span id="preview-dialog-title" class="preview-dialog-title">Plate Preview</span>
-        <button id="preview-dialog-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close preview">
-          Close
+        <button id="preview-dialog-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close preview" data-i18n="btnClose">
+          Fechar
         </button>
       </div>
       <div class="preview-dialog-body">

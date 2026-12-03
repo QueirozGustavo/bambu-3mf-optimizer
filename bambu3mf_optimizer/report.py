@@ -17,6 +17,12 @@ def _display(value: Any) -> str:
     return str(value)
 
 
+def _fmt_duration(seconds: int) -> str:
+    mins = max(1, int(round(seconds / 60)))
+    h, m = divmod(mins, 60)
+    return f"{h}h {m:02d}m" if h else f"{m}m"
+
+
 def to_markdown(result: Result, verbose: bool = False) -> str:
     insp = result.inspection
     lines: list[str] = []
@@ -43,6 +49,15 @@ def to_markdown(result: Result, verbose: bool = False) -> str:
             lines.append(f"| `{c.key}` | {_display(c.before)} | {_display(c.after)} | {c.reason} |")
     else:
         lines.append("_No changes needed - settings already match the profile._")
+    if result.estimates and result.estimates.get("profiles"):
+        lines.append("")
+        lines.append("**Estimates (rough geometric ±25%):**")
+        lines.append("")
+        lines.append("| Profile | Time | Filament |")
+        lines.append("|---|---|---|")
+        for name, est in result.estimates["profiles"].items():
+            mark = " (selected)" if name == result.profile else ""
+            lines.append(f"| {name}{mark} | ~{_fmt_duration(est['time_s'])} | ~{est['filament_g']} g ({est['filament_m']} m) |")
     if result.warnings:
         lines.append("")
         lines.append("**Warnings:**")
@@ -76,6 +91,9 @@ def to_dict(result: Result) -> dict:
         ],
         "warnings": result.warnings,
         "nozzle_advice": result.nozzle_advice,
+        "brim_advice": result.brim_advice,
+        "material_report": result.material_report,
+        "estimates": result.estimates,
     }
 
 

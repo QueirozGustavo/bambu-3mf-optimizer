@@ -7,6 +7,7 @@ is rewritten; every other archive entry is copied byte-for-byte.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import geometry
+from . import estimate, geometry, materials
 
 PROJECT_SETTINGS = "Metadata/project_settings.config"
 MODEL_SETTINGS = "Metadata/model_settings.config"
@@ -36,6 +37,7 @@ WATCHED_OVERRIDE_KEYS = {
     "raft_layers", "sparse_infill_pattern", "wall_loops", "outer_wall_speed",
     "outer_wall_acceleration", "support_speed", "support_interface_speed", "travel_speed",
     "flush_into_support", "reduce_crossing_wall", "tree_support_wall_count",
+    "brim_type", "brim_width",
 }
 
 # Tall-part heuristic for bed-slingers.
@@ -169,6 +171,9 @@ class Result:
     parts: list[geometry.PartFootprint] = field(default_factory=list)
     profile: str = "quality"
     nozzle_advice: dict[str, Any] | None = None
+    brim_advice: dict[str, Any] | None = None
+    material_report: dict[str, Any] | None = None
+    estimates: dict[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -589,22 +594,77 @@ def sync_different_settings(cfg: dict, changes: list[Change], n_filaments: int) 
 # --------------------------------------------------------------------------- warnings
 
 
-def build_warnings(cfg: dict, insp: Inspection, model: _ModelInfo,
-                   geo: geometry.GeometryReport | None, names: list[str]) -> list[str]:
+def _compute_brim_advice(cfg: dict, geo: geometry.GeometryReport | None) -> dict[str, Any] | None:
+    """Detect tall/slender parts that benefit from an outer brim on bed-slingers."""
+    if geo is None:
+        return None
+    tall_parts = [
+        part for part in geo.parts
+        if part.height >= TALL_MIN_HEIGHT_MM and part.slenderness >= TALL_SLENDERNESS
+    ]
+    cur_type = str(_first(cfg.get("brim_type")) or "auto_brim")
+    cur_w = _num(cfg.get("brim_width"), 0.0) or 0.0
+    if tall_parts:
+        max_slenderness = max(p.slenderness for p in tall_parts)
+        rec_w = float(min(8, max(5, round(2.0 + max_slenderness))))
+    else:
+        rec_w = 0.0
+    brim_ok = cur_type in {"outer_only", "outer_and_inner"} and cur_w >= max(5.0, rec_w)
+    needed = bool(tall_parts) and not brim_ok
+    return {
+        "needed": needed,
+        "applied": False,
+        "recommended_width": rec_w,
+        "current_type": cur_type,
+        "current_width": cur_w,
+        "parts": [
+            {
+                "name": p.name,
+                "height": round(p.height, 1),
+                "contact_area": round(p.contact_area, 1),
+                "slenderness": round(p.slenderness, 2),
+            }
+            for p in tall_parts
+        ],
+    }
+
+
+def build_warnings(
+    cfg: dict,
+    insp: Inspection,
+    model: _ModelInfo,
+    geo: geometry.GeometryReport | None,
+    names: list[str],
+    material_report: dict[str, Any] | None = None,
+    brim_applied: bool = False,
+) -> list[str]:
     warnings: list[str] = []
     if not is_bed_slinger(insp.printer):
         warnings.append(f"Printer is '{insp.printer}', profile is tuned for bed-slingers (A1); limits are conservative.")
     families = {material_family(insp.filament_types[i - 1]) for i in insp.used_filaments}
-    if {"PLA", "PETG"} <= families:
+    has_pla_petg_warn = {"PLA", "PETG"} <= families
+    if has_pla_petg_warn:
         warnings.append("PLA + PETG mixed in one print: they do not bond (fine only if PETG is used as a support interface).")
     others = families - {"PLA", "PETG"}
+    has_warp_warn = False
     if others:
         warnings.append(f"Material(s) {', '.join(sorted(others))} outside the PLA/PETG profile; PLA baseline used for z-distance.")
         if others & WARPING_MATERIALS and (_num(cfg.get("raft_layers")) or 0) == 0:
+            has_warp_warn = True
             warnings.append("Warping-prone material: consider a brim/enclosure since raft is disabled.")
+    if material_report:
+        for issue in material_report.get("issues", []):
+            if issue.get("severity") not in {"caution", "incompatible"}:
+                continue
+            code = issue.get("code")
+            if code == "no_bond" and has_pla_petg_warn and "PLA + PETG" in issue.get("message", ""):
+                continue
+            if code == "enclosure_needed" and has_warp_warn:
+                continue
+            warnings.append(issue["message"])
     for obj, key, value in model.overrides:
         warnings.append(f"Object '{obj}' overrides {key}={value} in model_settings.config (left untouched).")
-    if geo is not None:
+    if geo is not None and not brim_applied:
         brim = str(_first(cfg.get("brim_type")) or "auto_brim")
         brim_w = _num(cfg.get("brim_width"), 0) or 0
         brim_ok = brim in {"outer_only", "outer_and_inner"} and brim_w >= 5
@@ -661,8 +721,14 @@ def validate(source: Path, output: Path, expected: dict) -> None:
 # --------------------------------------------------------------------------- entry point
 
 
-def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run: bool = False,
-                 analyze_geometry: bool = True, profile: str = "quality") -> Result:
+def process_file(
+    path: str | os.PathLike,
+    preserve_manual: bool = False,
+    dry_run: bool = False,
+    analyze_geometry: bool = True,
+    profile: str = "quality",
+    auto_brim: bool = False,
+) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
     source = Path(path).expanduser().resolve()
@@ -685,6 +751,7 @@ def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run
         except (ValueError, UnicodeDecodeError) as exc:
             raise OptimizerError(f"{source.name}: project_settings.config is not valid JSON") from exc
         model = _read_model_settings(zf.read(MODEL_SETTINGS) if MODEL_SETTINGS in names else None)
+        bambu_slice = estimate.read_slice_info(zf)
         geo = None
         if analyze_geometry:
             try:
@@ -692,13 +759,41 @@ def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run
             except Exception:  # geometry is advisory only; never block optimisation
                 geo = None
 
+    original_cfg = copy.deepcopy(cfg)
     insp = inspect(cfg, model, geo)
     issues = diagnose(cfg, insp)
+    brim_advice = _compute_brim_advice(cfg, geo)
     changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile)
+
+    if auto_brim and brim_advice is not None and brim_advice["needed"]:
+        ed = _Editor(cfg)
+        ed.set(
+            "brim_type",
+            "outer_only",
+            "Tall/slender part(s) on bed-slinger: outer brim prevents tip-over",
+        )
+        ed.set(
+            "brim_width",
+            _fmt(brim_advice["recommended_width"]),
+            f"Recommended {_fmt(brim_advice['recommended_width'])} mm outer brim for tall bed-slinger stability",
+        )
+        changes.extend(ed.changes)
+        brim_advice["applied"] = True
+
     sync_different_settings(cfg, changes, len(insp.filament_types))
-    warnings = build_warnings(cfg, insp, model, geo, names)
+    material_report = materials.analyze_materials(cfg, insp.used_filaments, insp.printer)
+    warnings = build_warnings(
+        cfg,
+        insp,
+        model,
+        geo,
+        names,
+        material_report=material_report,
+        brim_applied=bool(brim_advice and brim_advice["applied"]),
+    )
 
     nozzle_advice = None
+    estimates = None
     if geo is not None and geo.parts:
         cur_nozzle = _num(cfg.get("nozzle_diameter"), 0.4) or 0.4
         wall_gen = str(_first(cfg.get("wall_generator")) or "")
@@ -709,10 +804,28 @@ def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run
                 f"Nozzle recommendation ({detected}): {nozzle_advice['headline']} "
                 f"(current: {nozzle_advice['current_nozzle']:g} mm -> recommended: {nozzle_advice['recommended_nozzle']:g} mm)."
             )
+        estimates = {
+            "profiles": estimate.compare_profiles(original_cfg, insp, geo.parts, preserve_manual=preserve_manual),
+            "selected": profile,
+            "bambu_slice": bambu_slice,
+            "note": "Rough geometric estimate (±25%); re-slice in Bambu Studio for exact time.",
+        }
 
-    result = Result(source=source, output=None, inspection=insp, issues=issues, changes=changes,
-                    warnings=warnings, dry_run=dry_run, parts=list(geo.parts) if geo else [],
-                    profile=profile, nozzle_advice=nozzle_advice)
+    result = Result(
+        source=source,
+        output=None,
+        inspection=insp,
+        issues=issues,
+        changes=changes,
+        warnings=warnings,
+        dry_run=dry_run,
+        parts=list(geo.parts) if geo else [],
+        profile=profile,
+        nozzle_advice=nozzle_advice,
+        brim_advice=brim_advice,
+        material_report=material_report,
+        estimates=estimates,
+    )
     if dry_run:
         return result
 

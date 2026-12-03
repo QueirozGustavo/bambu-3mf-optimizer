@@ -40,8 +40,14 @@ def _run(files: list[Path], args) -> tuple[list, int]:
             continue
         try:
             results.append(
-                process_file(f, preserve_manual=args.preserve_manual_supports, dry_run=args.dry_run,
-                             analyze_geometry=not args.no_geometry, profile=args.profile)
+                process_file(
+                    f,
+                    preserve_manual=args.preserve_manual_supports,
+                    dry_run=args.dry_run,
+                    analyze_geometry=not args.no_geometry,
+                    profile=args.profile,
+                    auto_brim=args.auto_brim,
+                )
             )
         except NotBambuProject as exc:
             print(f"SKIP: {exc}", file=sys.stderr)
@@ -93,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
         default="quality",
         help="print focus profile (default: quality); every profile keeps core bed-slinger safety guardrails",
     )
+    parser.add_argument("--auto-brim", action="store_true",
+                        help="automatically apply outer brim (5-8 mm) when tall/slender parts are detected")
     parser.add_argument("--preserve-manual-supports", action="store_true",
                         help="keep tree(manual) when the project uses manual support painting")
     parser.add_argument("--dry-run", action="store_true", help="analyse and report without writing files")

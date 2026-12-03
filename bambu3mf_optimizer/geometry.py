@@ -36,6 +36,8 @@ class PartFootprint:
     fine_edge_ratio: float = 0.0
     has_top_relief: bool = False
     features: list[str] = field(default_factory=list)
+    volume_mm3: float = 0.0
+    surface_mm2: float = 0.0
 
     @property
     def slenderness(self) -> float:
@@ -168,13 +170,16 @@ class _ModelParser:
                         self.painted_colors = True
                     if current is not None:
                         current.triangle_count += 1
-                        if len(current.tri_sample) < 18000:  # up to 6,000 triangles sampled per object
-                            try:
-                                current.tri_sample.extend(
-                                    (int(elem.get("v1", 0)), int(elem.get("v2", 0)), int(elem.get("v3", 0)))
-                                )
-                            except ValueError:
-                                pass
+                        try:
+                            v1 = int(elem.get("v1", 0))
+                            v2 = int(elem.get("v2", 0))
+                            v3 = int(elem.get("v3", 0))
+                        except ValueError:
+                            v1 = v2 = v3 = -1
+                        if v1 >= 0:
+                            current.add_triangle(v1, v2, v3)
+                            if len(current.tri_sample) < 18000:  # up to 6,000 triangles sampled per object
+                                current.tri_sample.extend((v1, v2, v3))
                 elif tag == "component" and current is not None:
                     current.components.append(
                         (
@@ -316,11 +321,21 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
     xmax = ymax = -math.inf
     world_meshes = []
     total_tris = 0
+    total_volume = 0.0
+    total_surface = 0.0
 
     for obj, t in meshes:
         v = obj.vertices
         n_verts = len(v) // 3
         total_tris += obj.triangle_count
+        det = abs(
+            t[0] * (t[4] * t[8] - t[5] * t[7])
+            - t[1] * (t[3] * t[8] - t[5] * t[6])
+            + t[2] * (t[3] * t[7] - t[4] * t[6])
+        )
+        if det > 0.0:
+            total_volume += abs(obj.vol6 / 6.0) * det
+            total_surface += (obj.area2 / 2.0) * (det ** (2.0 / 3.0))
         wverts: list[tuple[float, float, float]] = []
         for i in range(0, len(v), 3):
             x, y, z = v[i], v[i + 1], v[i + 2]
@@ -416,6 +431,8 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
         fine_edge_ratio=round(fine_ratio, 3),
         has_top_relief=has_top_relief,
         features=features,
+        volume_mm3=round(total_volume, 2),
+        surface_mm2=round(total_surface, 2),
     )
 
 

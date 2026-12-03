@@ -1,16 +1,33 @@
 /**
- * Main UI controller for Bambu 3MF Optimizer (GitHub Pages / Pyodide).
+ * Main UI controller for Sala de Máquinas 3D — Bambu 3MF Optimizer (GitHub Pages / Pyodide).
  */
+
+import {
+  applyDomTranslations,
+  getLang,
+  setLang,
+  t,
+  translateMaterialIssue,
+} from "./i18n.js";
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
 const btnBrowse = document.getElementById("btn-browse");
 const btnSample = document.getElementById("btn-sample");
+const btnHeroBrowse = document.getElementById("btn-hero-browse");
+const btnHeroSample = document.getElementById("btn-hero-sample");
+const btnTopbarUpload = document.getElementById("btn-topbar-upload");
+const optAutoBrim = document.getElementById("opt-auto-brim");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
 const optAutoOrient = document.getElementById("opt-auto-orient");
 const optOrientGoal = document.getElementById("opt-orient-goal");
+
+const mwSidebar = document.getElementById("mw-sidebar");
+const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+const btnMenuToggle = document.getElementById("btn-menu-toggle");
+const resultFilter = document.getElementById("result-filter");
 
 const engineStatus = document.getElementById("engine-status");
 const engineStatusText = document.getElementById("engine-status-text");
@@ -72,6 +89,7 @@ let isBusy = false;
 const pendingJobs = new Map();
 const downloadables = []; // { filename, url }
 const loadedInputs = []; // { filename, bytes: Uint8Array } or { sample: true }
+const renderedResults = []; // { payload, outBuffer } for instant language re-rendering
 
 // Reference image painting state
 const paintState = {
@@ -420,16 +438,28 @@ function showProgress(visible, text = "") {
   }
 }
 
-const PROFILE_LABELS = {
-  quality: "Quality",
-  balanced: "Balanced",
-  speed: "Speed / Time",
-  strength: "Strength",
-};
+function profileLabel(name) {
+  const map = {
+    original: t("estOriginal"),
+    quality: t("profileQuality"),
+    balanced: t("profileBalanced"),
+    speed: t("profileSpeed"),
+    strength: t("profileStrength"),
+  };
+  return map[name] || name;
+}
 
 function selectedProfile() {
   const checked = document.querySelector('input[name="print-profile"]:checked');
   return (checked && checked.value) || "quality";
+}
+
+function setProfileValue(prof) {
+  const radio = document.querySelector(`input[name="print-profile"][value="${prof}"]`);
+  if (radio) radio.checked = true;
+  for (const pill of document.querySelectorAll("[data-cat-profile]")) {
+    pill.classList.toggle("is-active", pill.getAttribute("data-cat-profile") === prof);
+  }
 }
 
 function currentOptions() {
@@ -439,6 +469,7 @@ function currentOptions() {
     dryRun: optDryRun.checked,
     autoOrient: Boolean(optAutoOrient && optAutoOrient.checked),
     orientGoal: (optOrientGoal && optOrientGoal.value) || "hide_front",
+    autoBrim: Boolean(optAutoBrim && optAutoBrim.checked),
     profile: selectedProfile(),
   };
 }
@@ -446,6 +477,9 @@ function currentOptions() {
 function updateButtons() {
   btnBrowse.disabled = isBusy;
   btnSample.disabled = isBusy;
+  if (btnHeroBrowse) btnHeroBrowse.disabled = isBusy;
+  if (btnHeroSample) btnHeroSample.disabled = isBusy;
+  if (btnTopbarUpload) btnTopbarUpload.disabled = isBusy;
   if (btnRerun) {
     btnRerun.disabled = isBusy;
     btnRerun.hidden = loadedInputs.length === 0;
@@ -457,7 +491,7 @@ function updateButtons() {
   btnDownloadAll.hidden = downloadables.length < 2;
   const count = resultsList.children.length;
   resultsSection.hidden = count === 0;
-  resultsHeading.textContent = count === 1 ? "1 file processed" : `${count} files processed`;
+  resultsHeading.textContent = count === 1 ? t("fileProcessed1") : t("filesProcessedN", { n: count });
 }
 
 function sendJob(message, transfer = []) {
@@ -595,11 +629,43 @@ function clearResults(clearInputs = true) {
     URL.revokeObjectURL(item.url);
   }
   downloadables.length = 0;
+  renderedResults.length = 0;
   if (clearInputs) {
     loadedInputs.length = 0;
   }
   resultsList.replaceChildren();
   updateButtons();
+}
+
+function rerenderAllCards() {
+  for (const item of downloadables) {
+    URL.revokeObjectURL(item.url);
+  }
+  downloadables.length = 0;
+  resultsList.replaceChildren();
+  for (const entry of renderedResults) {
+    renderResultCard(entry.payload, entry.outBuffer, false);
+  }
+  applyResultFilter();
+  updateButtons();
+}
+
+function applyResultFilter() {
+  if (!resultFilter) return;
+  const q = resultFilter.value.trim().toLowerCase();
+  for (const card of resultsList.children) {
+    const hay = (card.dataset.search || card.textContent || "").toLowerCase();
+    card.hidden = Boolean(q && !hay.includes(q));
+  }
+}
+
+function formatDuration(seconds) {
+  const s = Number(seconds) || 0;
+  if (s <= 0) return "—";
+  const mins = Math.max(1, Math.round(s / 60));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h > 0 ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}m`;
 }
 
 function triggerDownload(url, filename) {
@@ -652,7 +718,10 @@ function renderStandaloneError(title, message) {
   updateButtons();
 }
 
-function renderResultCard(payload, outBuffer) {
+function renderResultCard(payload, outBuffer, record = true) {
+  if (record) {
+    renderedResults.push({ payload, outBuffer });
+  }
   const card = el("article", "result-card");
   const header = el("div", "result-header");
   const titleGroup = el("div", "result-title-group");
@@ -666,7 +735,7 @@ function renderResultCard(payload, outBuffer) {
   if (payload.status === "error" || payload.status === "skipped") {
     const isErr = payload.status === "error";
     subline.append(
-      el("span", `status-tag ${isErr ? "status-tag--error" : "status-tag--warn"}`, isErr ? "Error" : "Skipped")
+      el("span", `status-tag ${isErr ? "status-tag--error" : "status-tag--warn"}`, isErr ? t("tagError") : t("tagSkipped"))
     );
     titleGroup.append(subline);
     header.append(titleGroup);
@@ -677,6 +746,7 @@ function renderResultCard(payload, outBuffer) {
       payload.message || "Could not process file."
     );
     card.append(header, callout);
+    card.dataset.search = `${displayName} ${payload.message || ""}`;
     resultsList.prepend(card);
     return;
   }
@@ -691,18 +761,33 @@ function renderResultCard(payload, outBuffer) {
   const issues = res.issues || [];
 
   if (res.dry_run) {
-    subline.append(el("span", "status-tag status-tag--neutral", "Dry run"));
+    subline.append(el("span", "status-tag status-tag--neutral", t("tagDryRun")));
   } else if (changes.length > 0) {
     subline.append(
-      el("span", "status-tag status-tag--ok", `Optimized · ${changes.length} ${changes.length === 1 ? "change" : "changes"}`)
+      el(
+        "span",
+        "status-tag status-tag--ok",
+        changes.length === 1 ? t("tagOptimized1") : t("tagOptimized", { n: changes.length })
+      )
     );
   } else {
-    subline.append(el("span", "status-tag status-tag--neutral", "Already optimal"));
+    subline.append(el("span", "status-tag status-tag--neutral", t("tagOptimal")));
   }
 
   if (res.profile) {
-    const label = PROFILE_LABELS[res.profile] || res.profile;
-    subline.append(el("span", "status-tag status-tag--neutral", `Focus: ${label}`));
+    subline.append(el("span", "status-tag status-tag--neutral", t("tagFocus", { p: profileLabel(res.profile) })));
+  }
+
+  const brim = res.brim_advice;
+  if (brim && brim.applied) {
+    subline.append(el("span", "status-tag status-tag--ok", t("tagAutoBrim", { w: brim.recommended_width })));
+  }
+
+  const matRep = res.material_report;
+  if (matRep && matRep.status === "incompatible") {
+    subline.append(el("span", "status-tag status-tag--error", t("tagMatIncompatible")));
+  } else if (matRep && matRep.status === "caution") {
+    subline.append(el("span", "status-tag status-tag--warn", t("tagMatCaution")));
   }
 
   const paint = payload.paint;
@@ -711,16 +796,16 @@ function renderResultCard(payload, outBuffer) {
       const pTag = el(
         "span",
         "status-tag status-tag--ok",
-        `Painted · ${paint.colors_used} ${paint.colors_used === 1 ? "color" : "colors"} (${paint.projection})`
+        t("tagPainted", { n: paint.colors_used, proj: paint.projection })
       );
-      pTag.title = `${paint.triangles_painted.toLocaleString()} triangles painted from reference image`;
+      pTag.title = `${paint.triangles_painted.toLocaleString()} triangles painted`;
       subline.append(pTag);
     } else if (paint.would_paint) {
       subline.append(
-        el("span", "status-tag status-tag--neutral", `Would paint · ${(paint.palette || []).length} colors`)
+        el("span", "status-tag status-tag--neutral", t("tagWouldPaint", { n: (paint.palette || []).length }))
       );
     } else if (paint.skipped && paint.reason) {
-      const sTag = el("span", "status-tag status-tag--neutral", "Paint skipped");
+      const sTag = el("span", "status-tag status-tag--neutral", t("tagPaintSkipped"));
       sTag.title = paint.reason;
       subline.append(sTag);
     }
@@ -729,23 +814,19 @@ function renderResultCard(payload, outBuffer) {
   const orient = payload.orientation;
   if (orient && orient.applied) {
     subline.append(
-      el(
-        "span",
-        "status-tag status-tag--ok",
-        `Auto-rotated · ${orient.applied_count} ${orient.applied_count === 1 ? "part" : "parts"}`
-      )
+      el("span", "status-tag status-tag--ok", t("tagRotated", { n: orient.applied_count }))
     );
   }
 
   const nozzle = res.nozzle_advice;
   if (nozzle && nozzle.status === "change") {
     subline.append(
-      el("span", "status-tag status-tag--warn", `Try ${nozzle.recommended_nozzle} mm nozzle`)
+      el("span", "status-tag status-tag--warn", t("tagTryNozzle", { n: nozzle.recommended_nozzle }))
     );
   }
 
   if (payload.output_name && payload.filename) {
-    subline.append(el("span", "", `from ${payload.filename}`));
+    subline.append(el("span", "", t("fromFile", { f: payload.filename })));
   }
   if (payload.output_size != null) {
     subline.append(el("span", "", formatBytes(payload.output_size)));
@@ -760,23 +841,24 @@ function renderResultCard(payload, outBuffer) {
 
     const dlBtn = el("button", "btn btn-primary btn-sm");
     dlBtn.type = "button";
-    dlBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Download .3mf</span>`;
+    dlBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span></span>`;
+    dlBtn.querySelector("span").textContent = t("btnDownload");
     dlBtn.addEventListener("click", () => triggerDownload(url, payload.output_name));
     actions.append(dlBtn);
   }
 
   if (payload.markdown) {
-    const copyBtn = el("button", "btn btn-secondary btn-sm", "Copy report");
+    const copyBtn = el("button", "btn btn-secondary btn-sm", t("btnCopyReport"));
     copyBtn.type = "button";
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(payload.markdown);
-        copyBtn.textContent = "Copied";
+        copyBtn.textContent = t("btnCopied");
         setTimeout(() => {
-          copyBtn.textContent = "Copy report";
+          copyBtn.textContent = t("btnCopyReport");
         }, 1600);
       } catch {
-        copyBtn.textContent = "Copy failed";
+        copyBtn.textContent = t("btnCopyFailed");
       }
     });
     actions.append(copyBtn);
@@ -787,11 +869,11 @@ function renderResultCard(payload, outBuffer) {
     const firstPlate = plates[0];
     const thumbBtn = el("button", "plate-thumb-btn");
     thumbBtn.type = "button";
-    thumbBtn.title = `Inspect ${firstPlate.label} preview`;
-    thumbBtn.setAttribute("aria-label", `Inspect ${firstPlate.label} preview for ${displayName}`);
+    thumbBtn.title = `${firstPlate.label}`;
+    thumbBtn.setAttribute("aria-label", `${firstPlate.label} ${displayName}`);
     const thumbImg = document.createElement("img");
     thumbImg.src = firstPlate.data_url;
-    thumbImg.alt = `${firstPlate.label} preview`;
+    thumbImg.alt = `${firstPlate.label}`;
     thumbBtn.append(thumbImg);
     if (plates.length > 1) {
       thumbBtn.append(el("span", "plate-thumb-count", `${plates.length}p`));
@@ -809,14 +891,14 @@ function renderResultCard(payload, outBuffer) {
   // Multi-plate thumbnail strip when the project contains 2+ plates
   if (plates.length > 1) {
     const platesStrip = el("div", "plates-strip");
-    platesStrip.append(el("span", "plates-strip-label", "Plates"));
+    platesStrip.append(el("span", "plates-strip-label", t("platesLabel")));
     for (const plate of plates) {
       const miniBtn = el("button", "plate-mini-btn");
       miniBtn.type = "button";
-      miniBtn.title = `Inspect ${plate.label}`;
+      miniBtn.title = plate.label;
       const miniImg = document.createElement("img");
       miniImg.src = plate.data_url;
-      miniImg.alt = `${plate.label} preview`;
+      miniImg.alt = plate.label;
       miniBtn.append(miniImg, el("span", "", plate.label));
       miniBtn.addEventListener("click", () =>
         openPreviewModal(`${plate.label} · ${displayName}`, plate.data_url)
@@ -830,18 +912,18 @@ function renderResultCard(payload, outBuffer) {
   const specStrip = el("div", "spec-strip");
   const supportLabel = insp.support_enabled
     ? insp.painted_supports
-      ? "On (painted)"
+      ? t("supOnPainted")
       : insp.support_enforcers
-      ? "On (enforcers)"
-      : "On"
-    : "Off";
+      ? t("supOnEnforcers")
+      : t("supOn")
+    : t("supOff");
   const specs = [
-    ["Printer", insp.printer],
-    ["Material", `${insp.material} (${(insp.filament_types || []).join(", ")})`],
-    ["Layer Height", `${insp.layer_height} mm`],
-    ["Objects", String(insp.object_count)],
-    ["AMS Colors", String(insp.ams_colors)],
-    ["Supports", supportLabel],
+    [t("specPrinter"), insp.printer],
+    [t("specMaterial"), `${insp.material} (${(insp.filament_types || []).join(", ")})`],
+    [t("specLayer"), `${insp.layer_height} mm`],
+    [t("specObjects"), String(insp.object_count)],
+    [t("specAmsColors"), String(insp.ams_colors)],
+    [t("specSupports"), supportLabel],
   ];
   for (const [label, value] of specs) {
     const item = el("div", "spec-item");
@@ -856,13 +938,12 @@ function renderResultCard(payload, outBuffer) {
   // AMS Filament Color Swatches
   if (filaments.length > 0) {
     const amsStrip = el("div", "ams-strip");
-    amsStrip.append(el("span", "ams-strip-label", "AMS Slots"));
+    amsStrip.append(el("span", "ams-strip-label", t("amsSlots")));
     for (const f of filaments) {
       const chip = el("span", `ams-swatch${f.used ? "" : " ams-swatch--unused"}`);
       const tipParts = [`Slot #${f.slot}: ${f.type}`];
       if (f.color) tipParts.push(f.color);
       if (f.profile) tipParts.push(f.profile);
-      tipParts.push(f.used ? "used in print" : "unused slot");
       chip.title = tipParts.join(" · ");
 
       const dot = el("span", f.color ? "ams-dot" : "ams-dot ams-dot--unknown");
@@ -876,6 +957,21 @@ function renderResultCard(payload, outBuffer) {
       amsStrip.append(chip);
     }
     card.append(amsStrip);
+  }
+
+  // NEW: Tall-part Brim Advisory Banner
+  if (brim && (brim.needed || brim.applied)) {
+    card.append(buildBrimPanel(brim));
+  }
+
+  // NEW: Print Time & Filament Estimates Comparison
+  if (res.estimates && res.estimates.profiles) {
+    card.append(buildEstimatesPanel(res.estimates, res.profile));
+  }
+
+  // NEW: AMS Material Compatibility Matrix
+  if (matRep && (matRep.slots || []).length > 0) {
+    card.append(buildMaterialPanel(matRep));
   }
 
   // Geometry & Nozzle Advisor
@@ -897,7 +993,7 @@ function renderResultCard(payload, outBuffer) {
   // Warnings
   if (warnings.length > 0) {
     const warnBlock = el("div", "callout-block callout-block--warn");
-    warnBlock.append(el("p", "callout-title", `Warnings (${warnings.length})`));
+    warnBlock.append(el("p", "callout-title", t("warningsTitle", { n: warnings.length })));
     const ul = el("ul", "callout-list");
     for (const w of warnings) {
       ul.append(el("li", "", w));
@@ -912,7 +1008,7 @@ function renderResultCard(payload, outBuffer) {
     const table = el("table", "changes-table");
     const thead = document.createElement("thead");
     const headRow = document.createElement("tr");
-    for (const heading of ["Setting", "Before", "After", "Reason"]) {
+    for (const heading of [t("colSetting"), t("colBefore"), t("colAfter"), t("colReason")]) {
       headRow.append(el("th", "", heading));
     }
     thead.append(headRow);
@@ -938,13 +1034,13 @@ function renderResultCard(payload, outBuffer) {
     scroll.append(table);
     card.append(scroll);
   } else {
-    card.append(el("div", "empty-changes", "No setting changes needed — this project already matches the profile."));
+    card.append(el("div", "empty-changes", t("noChanges")));
   }
 
   // Collapsible diagnosed issues
   if (issues.length > 0) {
     const details = el("details", "issues-details");
-    details.append(el("summary", "", `Diagnosed issues (${issues.length})`));
+    details.append(el("summary", "", t("diagnosedIssues", { n: issues.length })));
     const ul = el("ul", "issues-list");
     for (const issue of issues) {
       ul.append(el("li", "", issue));
@@ -953,7 +1049,146 @@ function renderResultCard(payload, outBuffer) {
     card.append(details);
   }
 
+  card.dataset.search = `${displayName} ${payload.filename || ""} ${insp.printer} ${insp.material} ${changes.map((c) => c.setting).join(" ")}`;
   resultsList.prepend(card);
+  applyResultFilter();
+}
+
+function buildBrimPanel(brim) {
+  const panel = el("div", `brim-panel ${brim.applied ? "brim-panel--applied" : "brim-panel--needed"}`);
+  const row = el("div", "brim-row");
+  const copy = el("div", "brim-copy");
+  copy.append(el("strong", "", t("brimTitle")));
+  if (brim.applied) {
+    copy.append(el("span", "", t("brimAppliedMsg", { w: brim.recommended_width })));
+  } else {
+    const partNames = (brim.parts || []).map((p) => `${p.name} (${p.height} mm)`).join(", ");
+    copy.append(
+      el(
+        "span",
+        "",
+        `${t("brimNeededMsg", { n: (brim.parts || []).length || 1, w: brim.recommended_width })}${partNames ? ` · ${partNames}` : ""}`
+      )
+    );
+  }
+  row.append(copy);
+
+  if (!brim.applied && brim.needed && loadedInputs.length > 0) {
+    const applyBtn = el("button", "btn btn-primary btn-sm", t("brimApplyBtn"));
+    applyBtn.type = "button";
+    applyBtn.addEventListener("click", () => {
+      if (optAutoBrim) optAutoBrim.checked = true;
+      rerunLoadedWithPaint();
+    });
+    row.append(applyBtn);
+  }
+  panel.append(row);
+  return panel;
+}
+
+function buildEstimatesPanel(estimates, selectedProf) {
+  const panel = el("div", "est-panel");
+  const head = el("div", "panel-head-row");
+  head.append(
+    el("span", "panel-head-title", t("estTitle")),
+    el("span", "panel-head-sub", t("estSub"))
+  );
+  panel.append(head);
+
+  const profiles = estimates.profiles || {};
+  const origTime = (profiles.original && profiles.original.time_s) || 0;
+  const order = ["original", "quality", "balanced", "speed", "strength"].filter((k) => profiles[k]);
+
+  const grid = el("div", "est-grid");
+  for (const key of order) {
+    const est = profiles[key];
+    const isSel = key === selectedProf;
+    const isOrig = key === "original";
+    const btn = el("button", `est-card${isSel ? " is-selected" : ""}`);
+    btn.type = "button";
+    btn.disabled = isOrig || isSel || isBusy || loadedInputs.length === 0;
+    if (!btn.disabled) {
+      btn.title = t("estClickApply");
+      btn.addEventListener("click", () => {
+        setProfileValue(key);
+        rerunLoadedWithPaint();
+      });
+    }
+
+    const top = el("div", "est-card-top");
+    top.append(el("span", "est-name", profileLabel(key)));
+    if (isSel) {
+      top.append(el("span", "est-active-pill", t("estSelected")));
+    }
+
+    const timeEl = el("div", "est-time", `~${formatDuration(est.time_s)}`);
+    const metaEl = el("div", "est-meta", `~${est.filament_g} g · ${est.filament_m} m`);
+
+    btn.append(top, timeEl, metaEl);
+
+    if (!isOrig && origTime > 0 && est.time_s > 0) {
+      const pct = Math.round(((est.time_s - origTime) / origTime) * 100);
+      if (Math.abs(pct) >= 2) {
+        const sign = pct > 0 ? "+" : "";
+        btn.append(
+          el("div", `est-delta ${pct < 0 ? "est-delta--faster" : "est-delta--slower"}`, `${sign}${pct}%`)
+        );
+      }
+    }
+    grid.append(btn);
+  }
+  panel.append(grid);
+
+  if (estimates.bambu_slice) {
+    const bs = estimates.bambu_slice;
+    panel.append(
+      el("div", "est-slice-note", t("estBambuSlice", { t: formatDuration(bs.time_s), g: bs.filament_g }))
+    );
+  }
+  return panel;
+}
+
+function buildMaterialPanel(matRep) {
+  const panel = el("div", "mat-panel");
+  const head = el("div", "panel-head-row");
+  const titleWrap = el("span", "panel-head-title");
+  titleWrap.append(el("span", "", t("matTitle")));
+
+  const statusMap = {
+    ok: ["status-tag--ok", t("matStatusOk")],
+    caution: ["status-tag--warn", t("matStatusCaution")],
+    incompatible: ["status-tag--error", t("matStatusIncompatible")],
+  };
+  const [cls, label] = statusMap[matRep.status] || statusMap.ok;
+  head.append(titleWrap, el("span", `status-tag ${cls}`, label));
+  panel.append(head);
+
+  const slotsRow = el("div", "mat-slots-row");
+  for (const s of matRep.slots || []) {
+    const parts = [`#${s.slot} ${s.type}`];
+    if (s.nozzle_temp != null) parts.push(`${t("matSlotNozzle")} ${s.nozzle_temp}°C`);
+    if (s.bed_temp != null) parts.push(`${t("matSlotBed")} ${s.bed_temp}°C`);
+    slotsRow.append(el("span", "mat-slot-pill", parts.join(" · ")));
+  }
+  panel.append(slotsRow);
+
+  const matIssues = matRep.issues || [];
+  if (matIssues.length > 0) {
+    const ul = el("ul", "mat-issues-list");
+    for (const issue of matIssues) {
+      ul.append(
+        el(
+          "li",
+          `mat-issue-item mat-issue-item--${issue.severity || "info"}`,
+          translateMaterialIssue(issue)
+        )
+      );
+    }
+    panel.append(ul);
+  } else {
+    panel.append(el("p", "mat-ok-text", t("matAllGood")));
+  }
+  return panel;
 }
 
 function buildNozzlePanel(advice) {
@@ -1439,6 +1674,75 @@ paintPanel.addEventListener("drop", (e) => {
     attachReferenceImage(imgFile);
   }
 });
+
+// MakerWorld-style shell controls: hero/topbar CTAs, category pills, sidebar drawer, filter, PT/EN switch
+if (btnHeroBrowse) {
+  btnHeroBrowse.addEventListener("click", () => fileInput.click());
+}
+if (btnHeroSample) {
+  btnHeroSample.addEventListener("click", () => runSample());
+}
+if (btnTopbarUpload) {
+  btnTopbarUpload.addEventListener("click", () => fileInput.click());
+}
+
+for (const pill of document.querySelectorAll("[data-cat-profile]")) {
+  pill.addEventListener("click", () => {
+    const prof = pill.getAttribute("data-cat-profile");
+    if (prof) setProfileValue(prof);
+  });
+}
+
+for (const radio of document.querySelectorAll('input[name="print-profile"]')) {
+  radio.addEventListener("change", () => {
+    if (radio.checked) setProfileValue(radio.value);
+  });
+}
+
+function setSidebarOpen(open) {
+  if (!mwSidebar || !sidebarBackdrop) return;
+  mwSidebar.classList.toggle("is-open", open);
+  sidebarBackdrop.hidden = !open;
+  if (btnMenuToggle) btnMenuToggle.setAttribute("aria-expanded", String(open));
+}
+
+if (btnMenuToggle) {
+  btnMenuToggle.addEventListener("click", () => {
+    setSidebarOpen(!mwSidebar.classList.contains("is-open"));
+  });
+}
+if (sidebarBackdrop) {
+  sidebarBackdrop.addEventListener("click", () => setSidebarOpen(false));
+}
+for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
+  navItem.addEventListener("click", () => {
+    for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
+      item.classList.toggle("is-active", item === navItem);
+    }
+    setSidebarOpen(false);
+  });
+}
+
+if (resultFilter) {
+  resultFilter.addEventListener("input", applyResultFilter);
+}
+
+for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
+  langBtn.addEventListener("click", () => {
+    const next = langBtn.getAttribute("data-lang-btn");
+    if (next && next !== getLang()) {
+      setLang(next);
+      if (renderedResults.length > 0) {
+        rerenderAllCards();
+      } else {
+        updateButtons();
+      }
+    }
+  });
+}
+
+// Apply initial PT-BR / EN translations
+setLang(getLang());
 
 // Pre-warm Pyodide in the background shortly after initial paint
 window.addEventListener("load", () => {

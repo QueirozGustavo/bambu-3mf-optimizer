@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
 PKG_DIR = ROOT / "bambu3mf_optimizer"
-PKG_FILES = ("__init__.py", "geometry.py", "optimizer.py", "report.py")
+PKG_FILES = ("__init__.py", "estimate.py", "geometry.py", "materials.py", "optimizer.py", "report.py")
 
 
 def build(output_dir: Path) -> Path:

@@ -37,12 +37,19 @@ def test_build_pages_outputs_complete_bundle(tmp_path: Path):
         "index.html",
         "styles.css",
         "app.js",
+        "i18n.js",
         "worker.js",
         "assets/logo.png",
         "assets/logo-mark.png",
+        "assets/card-optimize.webp",
+        "assets/card-paint.webp",
+        "assets/card-orient.webp",
+        "assets/card-nozzle.webp",
         ".nojekyll",
         "python/bambu3mf_optimizer/__init__.py",
+        "python/bambu3mf_optimizer/estimate.py",
         "python/bambu3mf_optimizer/geometry.py",
+        "python/bambu3mf_optimizer/materials.py",
         "python/bambu3mf_optimizer/optimizer.py",
         "python/bambu3mf_optimizer/report.py",
     ]:
@@ -430,3 +437,24 @@ def test_worker_bridge_print_profiles():
         assert cfg["wall_loops"] == "4"
         assert cfg["sparse_infill_density"] == "25%"
 
+
+def test_worker_bridge_auto_brim_materials_and_estimates():
+    bridge = _load_worker_bridge()
+    sample_bytes = bridge["make_sample_3mf"]()
+
+    res_json, out_bytes = bridge["optimize_bytes"](
+        "sample_a1_tower.3mf", sample_bytes, False, False, True, "", None, False, "hide_front", "quality", True
+    )
+    payload = json.loads(res_json)
+    assert payload["status"] == "ok"
+    res = payload["result"]
+    assert res["brim_advice"]["needed"] is True
+    assert res["brim_advice"]["applied"] is True
+    assert res["material_report"]["status"] in {"ok", "caution", "incompatible"}
+    assert "profiles" in res["estimates"]
+    assert set(res["estimates"]["profiles"].keys()) == {"original", "quality", "balanced", "speed", "strength"}
+
+    with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf:
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+        assert cfg["brim_type"] == "outer_only"
+        assert 5.0 <= float(cfg["brim_width"]) <= 8.0
