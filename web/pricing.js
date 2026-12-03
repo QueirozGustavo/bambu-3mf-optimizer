@@ -4,6 +4,7 @@
  */
 
 import { buildWhatsAppUrl, listCustomers, saveCustomer, saveOrder } from "./db.js";
+import { openCommercialOfferPdf } from "./offer_pdf.js";
 
 const STUDIO_STORAGE_KEY = "sdm3d_pricing_prefs_v1";
 
@@ -178,7 +179,17 @@ function el(tag, className, text) {
   return node;
 }
 
-export function buildPricingPanel({ filename, inspection, estimates, profile, t, getLang, onOpenSheet, onOpenCrm }) {
+export function buildPricingPanel({
+  filename,
+  inspection,
+  estimates,
+  profile,
+  previewDataUrl = "",
+  t,
+  getLang,
+  onOpenSheet,
+  onOpenCrm,
+}) {
   const lang = getLang();
   const saved = loadSavedPrefs();
   const savedMatPrices = (saved && saved.materialPrices) || {};
@@ -453,6 +464,8 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
   const quoteActions = el("div", "pricing-quote-actions");
   const saveDbBtn = el("button", "btn btn-primary btn-sm", t("priceSaveOrderBtn"));
   saveDbBtn.type = "button";
+  const pdfBtn = el("button", "btn btn-secondary btn-sm", t("priceOfferPdfBtn"));
+  pdfBtn.type = "button";
   const sendWaLink = document.createElement("a");
   sendWaLink.className = "btn btn-secondary btn-sm";
   sendWaLink.target = "_blank";
@@ -460,7 +473,7 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
   sendWaLink.textContent = t("priceSendWaBtn");
   const copyWaBtn = el("button", "btn btn-ghost btn-sm", t("priceCopyWa"));
   copyWaBtn.type = "button";
-  quoteActions.append(saveDbBtn, sendWaLink, copyWaBtn);
+  quoteActions.append(saveDbBtn, pdfBtn, sendWaLink, copyWaBtn);
   quoteHead.append(quoteActions);
 
   // Customer picker row (loaded from IndexedDB) + quick new customer inline fields
@@ -602,6 +615,32 @@ export function buildPricingPanel({ filename, inspection, estimates, profile, t,
     } catch {
       copyWaBtn.textContent = t("btnCopyFailed");
     }
+  });
+
+  pdfBtn.addEventListener("click", () => {
+    if (!latestCalcSummary) return;
+    const found = loadedCustomers.find((c) => c.id === clientSel.value);
+    const isNew = clientSel.value === "__new__";
+    openCommercialOfferPdf({
+      customerName: isNew
+        ? quickNameInp.value.trim() || "Cliente"
+        : (found && found.name) || "Cliente",
+      customerWhatsapp: isNew ? quickWaInp.value.trim() : (found && found.whatsapp) || "",
+      customerEmail: (found && found.email) || "",
+      customerAddress: (found && found.address) || "",
+      filename: String(filename || ""),
+      description: state.quoteDesc || cleanName,
+      material: state.material,
+      weightG: state.weightG,
+      hours: latestCalcSummary.totalHours,
+      qty: latestCalcSummary.qty,
+      channel: state.quoteChannel,
+      priceUnit: latestCalcSummary.priceUnit,
+      total: latestCalcSummary.total,
+      leadTime: state.quoteLead,
+      validDays: state.quoteValidDays,
+      previewDataUrl,
+    });
   });
 
   saveDbBtn.addEventListener("click", async () => {
@@ -860,6 +899,12 @@ export function buildCostsSheet({ t, getLang, onBack, onChange }) {
     mlComm: saved.mlComm ?? 14,
     mlFixed: saved.mlFixed ?? 6.0,
     mlThreshold: saved.mlThreshold ?? 79,
+    studioName: saved.studioName ?? "Sala de Máquinas 3D",
+    studioWhatsapp: saved.studioWhatsapp ?? "",
+    studioEmail: saved.studioEmail ?? "",
+    studioPix: saved.studioPix ?? "",
+    studioPaymentTerms:
+      saved.studioPaymentTerms ?? "50% na aprovação do orçamento e 50% na entrega (Pix ou cartão).",
   };
 
   const root = el("div", "sheet-wrap");
@@ -1031,7 +1076,36 @@ export function buildCostsSheet({ t, getLang, onBack, onChange }) {
   chanTable.append(chanTbody);
   chanCard.append(chanTable);
 
-  grid.append(filCard, printerCard, prodCard, chanCard);
+  // 5. Studio Identity & Pix Card (used on Commercial Offer PDF)
+  const studioCard = el("section", "sheet-card sheet-card--wide");
+  studioCard.append(el("h2", "sheet-card-title", t("sheetSecStudio")));
+  const studioGrid = el("div", "crm-form-grid");
+  function makeTextSheetField(labelText, key, placeholder = "") {
+    const lbl = el("label", "pricing-field");
+    lbl.append(el("span", "pricing-field-label", labelText));
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "pricing-input";
+    inp.placeholder = placeholder;
+    inp.value = String(cfg[key] || "");
+    inp.addEventListener("input", () => {
+      cfg[key] = inp.value;
+      persistAll();
+    });
+    cfgInputs.set(key, inp);
+    lbl.append(inp);
+    return lbl;
+  }
+  studioGrid.append(
+    makeTextSheetField(t("sheetStudioName"), "studioName", "Sala de Máquinas 3D"),
+    makeTextSheetField(t("sheetStudioWa"), "studioWhatsapp", "(11) 99999-9999"),
+    makeTextSheetField(t("sheetStudioEmail"), "studioEmail", "contato@salademaquinas3d.com.br"),
+    makeTextSheetField(t("sheetStudioPix"), "studioPix", "CNPJ, e-mail ou telefone Pix"),
+    makeTextSheetField(t("sheetStudioTerms"), "studioPaymentTerms", "50% na aprovação e 50% na entrega")
+  );
+  studioCard.append(studioGrid);
+
+  grid.append(filCard, printerCard, prodCard, chanCard, studioCard);
   root.append(grid);
 
   resetBtn.addEventListener("click", () => {

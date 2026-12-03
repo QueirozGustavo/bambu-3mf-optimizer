@@ -16,6 +16,7 @@ import {
   saveCustomer,
   updateOrderStatus,
 } from "./db.js";
+import { openCommercialOfferPdf } from "./offer_pdf.js";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -300,6 +301,17 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
       tr.append(tdStatus);
 
       const tdAct = el("td", "crm-actions-cell");
+      const pdfBtn = el("button", "btn btn-secondary btn-sm", "PDF");
+      pdfBtn.type = "button";
+      pdfBtn.title = t("priceOfferPdfBtn");
+      pdfBtn.addEventListener("click", () => {
+        const cust = state.customers.find((c) => c.id === o.customerId);
+        openCommercialOfferPdf({
+          ...o,
+          customerEmail: (cust && cust.email) || "",
+          customerAddress: (cust && cust.address) || "",
+        });
+      });
       const waLink = document.createElement("a");
       waLink.className = "btn btn-secondary btn-sm";
       waLink.href = buildWhatsAppUrl(o.customerWhatsapp, o.quoteText || `${o.description} — ${fmtBRL(o.total, lang)}`);
@@ -314,7 +326,7 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
         await reload();
         if (typeof onDataChanged === "function") onDataChanged();
       });
-      tdAct.append(waLink, delBtn);
+      tdAct.append(pdfBtn, waLink, delBtn);
       tr.append(tdAct);
 
       tbody.append(tr);
