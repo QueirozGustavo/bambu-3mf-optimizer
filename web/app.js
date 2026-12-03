@@ -763,6 +763,8 @@ function renderResultCard(payload, outBuffer, record = true) {
 
   if (res.dry_run) {
     subline.append(el("span", "status-tag status-tag--neutral", t("tagDryRun")));
+  } else if (payload.already_optimized) {
+    subline.append(el("span", "status-tag status-tag--ok", t("tagAlreadyOptReady")));
   } else if (changes.length > 0) {
     subline.append(
       el(

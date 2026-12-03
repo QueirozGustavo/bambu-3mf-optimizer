@@ -1127,9 +1127,16 @@ def optimize_bytes(
         )
 
     raw = bytes(data)
+    is_already_opt = safe_name.lower().endswith("_optimized.3mf")
+    if is_already_opt:
+        base_stem = safe_name[:-14] or "project"
+        work_name = base_stem + ".3mf"
+    else:
+        work_name = safe_name
+
     workdir = Path(tempfile.mkdtemp(prefix="bambu3mf_"))
     try:
-        src = workdir / safe_name
+        src = workdir / work_name
         src.write_bytes(raw)
         try:
             result = process_file(
@@ -1226,11 +1233,22 @@ def optimize_bytes(
                     visual_source = result.output
                     used_filaments = paint_report.get("used_slots", list(range(1, len(palette) + 1)))
 
+        did_modify = bool(
+            result.changes
+            or (orient_report and orient_report.get("applied"))
+            or (paint_report and paint_report.get("applied"))
+        )
+        passthrough_optimized = bool(is_already_opt and not did_modify)
+
         out_bytes = None
         out_name = None
-        if result.output and result.output.is_file():
-            out_bytes = result.output.read_bytes()
-            out_name = result.output.name
+        if not dry_run:
+            if passthrough_optimized:
+                out_bytes = raw
+                out_name = safe_name
+            elif result.output and result.output.is_file():
+                out_bytes = result.output.read_bytes()
+                out_name = safe_name if is_already_opt else result.output.name
 
         visuals = _extract_visuals(visual_source, used_filaments, parts_list)
         payload = to_dict(result)
@@ -1244,6 +1262,7 @@ def optimize_bytes(
                 "status": "ok",
                 "filename": safe_name,
                 "output_name": out_name,
+                "already_optimized": passthrough_optimized,
                 "input_size": len(raw),
                 "output_size": len(out_bytes) if out_bytes is not None else None,
                 "markdown": to_markdown(result, verbose=False),
