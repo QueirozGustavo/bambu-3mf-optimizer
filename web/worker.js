@@ -731,6 +731,7 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
     steep_overhang = 0.0
     front_overhang = 0.0
     bed_contact = 0.0
+    stair_area = 0.0
 
     for area, rz, rnz, is_front in rotated:
         if rnz < -0.94 and rz <= bed_z:
@@ -741,6 +742,8 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
                 steep_overhang += area
             if is_front:
                 front_overhang += area
+        elif 0.30 < rnz < 0.96:
+            stair_area += area
 
     height = max(0.0, zmax - zmin)
     size_x = max(0.0, xmax - xmin)
@@ -755,6 +758,14 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
             + max(0.0, slenderness - 3.5) * 40.0
             - min(bed_contact, total_area * 0.25) * 0.35
         )
+    elif goal == "hide_lines":
+        score = (
+            stair_area * 4.2
+            + overhang * 1.1
+            + steep_overhang * 0.9
+            + max(0.0, slenderness - 3.5) * 45.0
+            - min(bed_contact, total_area * 0.30) * 0.45
+        )
     else:
         score = (
             overhang * 1.5
@@ -768,6 +779,7 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
         "score": score,
         "overhang_area": round(overhang, 1),
         "front_overhang_area": round(front_overhang, 1),
+        "stair_area": round(stair_area, 1),
         "bed_contact": round(bed_contact, 1),
         "height": round(height, 1),
         "size_x": round(size_x, 1),
@@ -1114,6 +1126,7 @@ def optimize_bytes(
     orient_goal: str = "hide_front",
     profile: str = "quality",
     auto_brim: bool = False,
+    hide_lines: str = "off",
 ):
     safe_name = Path(filename).name or "project.3mf"
     if safe_name.lower().endswith(".gcode.3mf"):
@@ -1146,6 +1159,7 @@ def optimize_bytes(
                 analyze_geometry=bool(analyze_geometry),
                 profile=str(profile or "quality"),
                 auto_brim=bool(auto_brim),
+                hide_lines=str(hide_lines or "off"),
             )
         except NotBambuProject as exc:
             return (
@@ -1252,12 +1266,45 @@ def optimize_bytes(
 
         visuals = _extract_visuals(visual_source, used_filaments, parts_list)
         noams_info = None
+        slice_preview = None
         try:
             with zipfile.ZipFile(visual_source) as zf_noams:
                 cfg_noams = json.loads(zf_noams.read(PROJECT_SETTINGS).decode("utf-8-sig"))
                 noams_info = noams.analyze_noams(zf_noams, cfg_noams)
         except Exception:
             noams_info = None
+
+        if analyze_geometry:
+            try:
+                first_hex = None
+                for f_item in visuals.get("filaments", []):
+                    if f_item.get("used") and f_item.get("color"):
+                        first_hex = f_item["color"]
+                        break
+                preview_src_bytes = out_bytes if out_bytes is not None else raw
+                sp_png, sp_metrics = noams.render_slice_preview_png(
+                    preview_src_bytes,
+                    hex_color=first_hex,
+                    layer_height=float(result.inspection.layer_height or 0.2),
+                    highlight_lines=(str(hide_lines or "off") != "fuzzy"),
+                )
+                slice_preview = {
+                    "data_url": "data:image/png;base64," + base64.b64encode(sp_png).decode("ascii"),
+                    "before_data_url": None,
+                    "hide_lines": str(hide_lines or "off"),
+                    **sp_metrics,
+                }
+                if orient_report and orient_report.get("applied"):
+                    b_png, b_metrics = noams.render_slice_preview_png(
+                        raw,
+                        hex_color=first_hex,
+                        layer_height=float(result.inspection.layer_height or 0.2),
+                        highlight_lines=True,
+                    )
+                    slice_preview["before_data_url"] = "data:image/png;base64," + base64.b64encode(b_png).decode("ascii")
+                    slice_preview["before_stair_step_pct"] = b_metrics.get("stair_step_pct")
+            except Exception:
+                slice_preview = None
 
         payload = to_dict(result)
         payload["source"] = safe_name
@@ -1278,6 +1325,7 @@ def optimize_bytes(
                 "paint": paint_report,
                 "orientation": orient_report,
                 "noams": noams_info,
+                "slice_preview": slice_preview,
                 "result": payload,
             }),
             out_bytes,
@@ -1733,7 +1781,8 @@ async function runOptimize(pyodide, id, filename, uint8Data, options = {}, paint
     Boolean(options.autoOrient),
     String(options.orientGoal || "hide_front"),
     String(options.profile || "quality"),
-    Boolean(options.autoBrim)
+    Boolean(options.autoBrim),
+    String(options.hideLines || "off")
   );
   try {
     const jsonText = tupleProxy.get(0);

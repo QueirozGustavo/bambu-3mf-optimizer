@@ -21,6 +21,7 @@ const btnHeroBrowse = document.getElementById("btn-hero-browse");
 const btnHeroSample = document.getElementById("btn-hero-sample");
 const btnTopbarUpload = document.getElementById("btn-topbar-upload");
 const optAutoBrim = document.getElementById("opt-auto-brim");
+const optHideLines = document.getElementById("opt-hide-lines");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
@@ -473,6 +474,7 @@ function currentOptions() {
     autoOrient: Boolean(optAutoOrient && optAutoOrient.checked),
     orientGoal: (optOrientGoal && optOrientGoal.value) || "hide_front",
     autoBrim: Boolean(optAutoBrim && optAutoBrim.checked),
+    hideLines: (optHideLines && optHideLines.value) || "off",
     profile: selectedProfile(),
   };
 }
@@ -964,6 +966,11 @@ function renderResultCard(payload, outBuffer, record = true) {
     card.append(amsStrip);
   }
 
+  // 3D Slice & Layer-Line Preview
+  if (payload.slice_preview && payload.slice_preview.data_url) {
+    card.append(buildSlicePreviewPanel(payload.slice_preview, displayName));
+  }
+
   // NEW: Tall-part Brim Advisory Banner
   if (brim && (brim.needed || brim.applied)) {
     card.append(buildBrimPanel(brim));
@@ -1082,6 +1089,91 @@ function renderResultCard(payload, outBuffer, record = true) {
   card.dataset.search = `${displayName} ${payload.filename || ""} ${insp.printer} ${insp.material} ${changes.map((c) => c.setting).join(" ")}`;
   resultsList.prepend(card);
   applyResultFilter();
+}
+
+function buildSlicePreviewPanel(sp, displayName) {
+  const panel = el("div", "slice-preview-panel");
+  const head = el("div", "panel-head-row");
+  const titleWrap = el("span", "panel-head-title");
+  titleWrap.append(el("span", "", t("slicePrevTitle")));
+  const metaRight = el(
+    "span",
+    "status-tag status-tag--neutral",
+    t("slicePrevLayers", { n: sp.layers || 0, h: sp.layer_height || 0.2 })
+  );
+  head.append(titleWrap, metaRight);
+  panel.append(head);
+
+  const grid = el("div", `slice-preview-grid${sp.before_data_url ? " is-compare" : ""}`);
+
+  function makeImgCard(label, url, sub) {
+    const box = el("div", "slice-preview-card");
+    const btn = el("button", "noams-preview-btn");
+    btn.type = "button";
+    btn.title = label;
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = label;
+    btn.append(img);
+    btn.addEventListener("click", () => openPreviewModal(`${label} · ${displayName}`, url));
+    const cap = el("div", "slice-preview-cap");
+    cap.append(el("strong", "", label));
+    if (sub) cap.append(el("span", "", sub));
+    box.append(btn, cap);
+    return box;
+  }
+
+  if (sp.before_data_url) {
+    const bSub =
+      sp.before_stair_step_pct != null
+        ? t("slicePrevStair", { p: sp.before_stair_step_pct })
+        : "";
+    grid.append(makeImgCard(t("slicePrevBefore"), sp.before_data_url, bSub));
+  }
+
+  const mainLabel = sp.before_data_url ? t("slicePrevAfter") : t("slicePrevCurrent");
+  const mainSub =
+    sp.hide_lines === "fuzzy"
+      ? t("slicePrevFuzzyOk")
+      : t("slicePrevStair", { p: sp.stair_step_pct ?? 0 });
+  grid.append(makeImgCard(mainLabel, sp.data_url, mainSub));
+  panel.append(grid);
+
+  if (loadedInputs.length > 0 && !isBusy) {
+    const actions = el("div", "noams-actions");
+    if (sp.hide_lines !== "smooth") {
+      const btnSmooth = el("button", "btn btn-secondary btn-sm", t("slicePrevBtnSmooth"));
+      btnSmooth.type = "button";
+      btnSmooth.addEventListener("click", () => {
+        if (optHideLines) optHideLines.value = "smooth";
+        rerunLoadedWithPaint();
+      });
+      actions.append(btnSmooth);
+    }
+    if (sp.hide_lines !== "fuzzy") {
+      const btnFuzzy = el("button", "btn btn-secondary btn-sm", t("slicePrevBtnFuzzy"));
+      btnFuzzy.type = "button";
+      btnFuzzy.addEventListener("click", () => {
+        if (optHideLines) optHideLines.value = "fuzzy";
+        rerunLoadedWithPaint();
+      });
+      actions.append(btnFuzzy);
+    }
+    if ((sp.stair_step_pct || 0) >= 8 && !(optAutoOrient && optAutoOrient.checked && optOrientGoal && optOrientGoal.value === "hide_lines")) {
+      const btnRot = el("button", "btn btn-primary btn-sm", t("slicePrevBtnRotate"));
+      btnRot.type = "button";
+      btnRot.addEventListener("click", () => {
+        if (optAutoOrient) optAutoOrient.checked = true;
+        if (optOrientGoal) optOrientGoal.value = "hide_lines";
+        rerunLoadedWithPaint();
+      });
+      actions.append(btnRot);
+    }
+    if (actions.children.length > 0) {
+      panel.append(actions);
+    }
+  }
+  return panel;
 }
 
 function buildBrimPanel(brim) {

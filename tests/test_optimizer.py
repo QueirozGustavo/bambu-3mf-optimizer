@@ -463,3 +463,22 @@ def test_cli_auto_brim_flag(make_3mf):
     tower = make_3mf("cli_tower.3mf", box=(10.0, 10.0, 85.0))
     rc = cli_main([str(tower), "--auto-brim", "--dry-run", "--json"])
     assert rc == 0
+
+def test_hide_lines_smooth_and_fuzzy_modes(make_3mf):
+    src = make_3mf("vase.3mf", overrides={"layer_height": "0.2", "enable_support": "1"}, box=(40.0, 40.0, 60.0))
+
+    smooth = process_file(src, hide_lines="smooth")
+    cfg_s = settings_of(smooth.output)
+    assert cfg_s["layer_height"] == "0.12"
+    assert cfg_s["seam_position"] == "back"
+    assert cfg_s["enable_arc_fitting"] == "1"
+    assert cfg_s["wall_generator"] == "arachne"
+    assert cfg_s["ironing_type"] == "top"
+    assert cfg_s["support_top_z_distance"] == "0.16"
+
+    fuzzy = process_file(src, hide_lines="fuzzy")
+    cfg_f = settings_of(fuzzy.output)
+    assert cfg_f["fuzzy_skin"] == "contour"
+    assert cfg_f["fuzzy_skin_thickness"] == "0.15"
+    assert cfg_f["fuzzy_skin_point_distance"] == "0.3"
+    assert cfg_f["seam_position"] == "back"
