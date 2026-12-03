@@ -3,7 +3,7 @@
  * Auto-fills weight, print time, material, and printer wattage from the .3mf file.
  */
 
-import { buildWhatsAppUrl, listCustomers, saveCustomer, saveOrder } from "./db.js";
+import { buildWhatsAppUrl, listCustomers, listSpools, saveCustomer, saveOrder } from "./db.js";
 import { openCommercialOfferPdf } from "./offer_pdf.js";
 
 const STUDIO_STORAGE_KEY = "sdm3d_pricing_prefs_v1";
@@ -544,6 +544,67 @@ export function buildPricingPanel({
 
   clientRow.append(clientSelWrap, quickNameWrap, quickWaWrap);
 
+  // Optional inventory spool selector (auto-fills R$/kg & links for auto-deduct)
+  const spoolRow = el("div", "quote-spool-bar");
+  const spoolSelWrap = el("label", "pricing-field");
+  spoolSelWrap.append(el("span", "pricing-field-label", t("priceSelectSpool")));
+  const spoolSel = document.createElement("select");
+  spoolSel.className = "pricing-input";
+  spoolSelWrap.append(spoolSel);
+  const spoolWarnEl = el("div", "spool-low-warn");
+  spoolWarnEl.hidden = true;
+  spoolRow.append(spoolSelWrap, spoolWarnEl);
+
+  let loadedSpools = [];
+  function checkSpoolStock() {
+    const sp = loadedSpools.find((s) => s.id === spoolSel.value);
+    if (!sp) {
+      spoolWarnEl.hidden = true;
+      return;
+    }
+    const need = (Number(state.weightG) || 0) * Math.max(1, Number(state.quoteQty) || 1);
+    const rem = Number(sp.remainingG) || 0;
+    if (need > rem) {
+      spoolWarnEl.textContent = t("priceSpoolLowWarn", { rem: rem.toFixed(0), need: need.toFixed(0) });
+      spoolWarnEl.hidden = false;
+    } else {
+      spoolWarnEl.hidden = true;
+    }
+  }
+
+  async function populateSpools() {
+    try {
+      loadedSpools = await listSpools();
+    } catch {
+      loadedSpools = [];
+    }
+    spoolSel.replaceChildren();
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = t("priceNoSpool");
+    spoolSel.append(noneOpt);
+    for (const sp of loadedSpools) {
+      const opt = document.createElement("option");
+      opt.value = sp.id;
+      opt.textContent = `${sp.material} · ${sp.brand} ${sp.colorName} (${Number(sp.remainingG || 0).toFixed(0)}g · R$ ${sp.pricePerKg}/kg)`;
+      spoolSel.append(opt);
+    }
+    checkSpoolStock();
+  }
+
+  spoolSel.addEventListener("change", () => {
+    const sp = loadedSpools.find((s) => s.id === spoolSel.value);
+    if (sp) {
+      if (sp.pricePerKg > 0) {
+        state.pricePerKg = Number(sp.pricePerKg);
+        fKg.inp.value = String(state.pricePerKg);
+      }
+      recalc();
+    }
+    checkSpoolStock();
+  });
+  populateSpools();
+
   const quoteInputs = el("div", "pricing-quote-inputs");
   const qDescWrap = el("label", "pricing-field");
   qDescWrap.append(el("span", "pricing-field-label", t("priceQuoteDesc")));
@@ -589,7 +650,7 @@ export function buildPricingPanel({
 
   quoteInputs.append(qDescWrap, qQtyWrap, qLeadWrap, qChanWrap);
   const quotePreview = el("pre", "pricing-quote-preview");
-  quoteBox.append(quoteHead, clientRow, quoteInputs, saveStatusRow, quotePreview);
+  quoteBox.append(quoteHead, clientRow, spoolRow, quoteInputs, saveStatusRow, quotePreview);
   body.append(quoteBox);
 
   let latestQuoteText = "";
@@ -673,6 +734,7 @@ export function buildPricingPanel({
       }
     }
 
+    const linkedSpool = loadedSpools.find((s) => s.id === spoolSel.value);
     await saveOrder({
       customerId,
       customerName,
@@ -689,6 +751,8 @@ export function buildPricingPanel({
       total: latestCalcSummary.total,
       profitTotal: latestCalcSummary.profitTotal,
       status: "quote",
+      spoolId: linkedSpool ? linkedSpool.id : "",
+      spoolLabel: linkedSpool ? `${linkedSpool.brand} ${linkedSpool.colorName}` : "",
       leadTime: state.quoteLead,
       quoteText: latestQuoteText,
     });

@@ -11,6 +11,7 @@ import {
 } from "./i18n.js";
 import { buildCrmView } from "./crm.js";
 import { buildCostsSheet, buildPricingPanel } from "./pricing.js";
+import { buildSpoolsView } from "./spools.js";
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
@@ -1948,8 +1949,10 @@ if (resultFilter) {
 const viewOptimizer = document.getElementById("view-optimizer");
 const viewCostsSheet = document.getElementById("view-costs-sheet");
 const viewCrm = document.getElementById("view-crm");
+const viewSpools = document.getElementById("view-spools");
 const costsSheetMount = document.getElementById("costs-sheet-mount");
 const crmMount = document.getElementById("crm-mount");
+const spoolsMount = document.getElementById("spools-mount");
 const standalonePricingMount = document.getElementById("standalone-pricing-mount");
 
 let activeView = "optimizer";
@@ -2004,26 +2007,47 @@ function renderCrmView() {
   );
 }
 
+function renderSpoolsView() {
+  if (!spoolsMount) return;
+  spoolsMount.replaceChildren(
+    buildSpoolsView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => {
+        renderStandalonePricing();
+      },
+    })
+  );
+}
+
 function switchView(view) {
-  activeView = view === "costs" || view === "crm" ? view : "optimizer";
+  activeView = view === "costs" || view === "crm" || view === "spools" ? view : "optimizer";
   if (viewOptimizer) viewOptimizer.hidden = activeView !== "optimizer";
   if (viewCostsSheet) viewCostsSheet.hidden = activeView !== "costs";
   if (viewCrm) viewCrm.hidden = activeView !== "crm";
+  if (viewSpools) viewSpools.hidden = activeView !== "spools";
   if (activeView === "costs") {
     renderCostsSheet();
     window.scrollTo({ top: 0, behavior: "smooth" });
   } else if (activeView === "crm") {
     renderCrmView();
     window.scrollTo({ top: 0, behavior: "smooth" });
+  } else if (activeView === "spools") {
+    renderSpoolsView();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
   for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
     const isSheetLink = item.getAttribute("data-open-sheet") === "true";
     const isCrmLink = item.getAttribute("data-open-crm") === "true";
+    const isSpoolsLink = item.getAttribute("data-open-spools") === "true";
     if (activeView === "costs") {
       item.classList.toggle("is-active", isSheetLink);
     } else if (activeView === "crm") {
       item.classList.toggle("is-active", isCrmLink);
-    } else if (isSheetLink || isCrmLink) {
+    } else if (activeView === "spools") {
+      item.classList.toggle("is-active", isSpoolsLink);
+    } else if (isSheetLink || isCrmLink || isSpoolsLink) {
       item.classList.remove("is-active");
     }
   }
@@ -2037,6 +2061,9 @@ for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
     } else if (navItem.getAttribute("data-open-crm") === "true") {
       e.preventDefault();
       switchView("crm");
+    } else if (navItem.getAttribute("data-open-spools") === "true") {
+      e.preventDefault();
+      switchView("spools");
     } else if (activeView !== "optimizer") {
       switchView("optimizer");
     }
@@ -2053,6 +2080,8 @@ for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
         renderCostsSheet();
       } else if (activeView === "crm") {
         renderCrmView();
+      } else if (activeView === "spools") {
+        renderSpoolsView();
       }
       if (renderedResults.length > 0) {
         rerenderAllCards();
