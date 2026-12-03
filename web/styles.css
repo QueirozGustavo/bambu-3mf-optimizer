@@ -3859,3 +3859,40 @@ html {
     grid-template-columns: 1fr;
   }
 }
+
+.noams-single-preview-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 260px) 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.noams-guide-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-ink);
+  font-size: 12.5px;
+}
+
+.noams-guide-box strong {
+  display: block;
+  margin-bottom: 6px;
+  font-family: var(--font-display);
+  font-size: 13px;
+}
+
+.noams-guide-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (max-width: 680px) {
+  .noams-single-preview-wrap {
+    grid-template-columns: 1fr;
+  }
+}

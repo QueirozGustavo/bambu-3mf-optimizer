@@ -1341,8 +1341,36 @@ def noams_single_bytes(filename: str, data, slot: int = 1):
         stem = stem[:-10]
     out_bytes = noams.convert_single_color(bytes(data), slot=int(slot or 1))
     out_name = stem + "_noams_1cor.3mf"
+    col = None
+    mat = "PLA"
+    try:
+        with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf_out:
+            cfg_out = json.loads(zf_out.read(PROJECT_SETTINGS).decode("utf-8-sig"))
+            ft = cfg_out.get("filament_type")
+            fc = cfg_out.get("filament_colour")
+            if isinstance(ft, list) and ft:
+                mat = str(ft[0])
+            elif ft:
+                mat = str(ft)
+            if isinstance(fc, list) and fc:
+                col = _normalize_hex(fc[0])
+            elif fc:
+                col = _normalize_hex(fc)
+    except Exception:
+        pass
+    preview_png, dims = noams.render_split_preview_png(out_bytes, hex_color=col)
+    preview_url = "data:image/png;base64," + base64.b64encode(preview_png).decode("ascii")
     return (
-        json.dumps({"status": "ok", "filename": out_name, "size": len(out_bytes)}),
+        json.dumps({
+            "status": "ok",
+            "filename": out_name,
+            "size": len(out_bytes),
+            "slot": int(slot or 1),
+            "color": col,
+            "material": mat,
+            "dims": dims,
+            "preview_data_url": preview_url,
+        }),
         out_bytes,
     )
 
