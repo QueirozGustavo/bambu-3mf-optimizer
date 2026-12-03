@@ -254,3 +254,103 @@ def test_unknown_profile_raises_and_cli_profile_flag(make_3mf):
     assert cfg["travel_speed"] == ["550"]
     assert cfg["outer_wall_speed"] == ["160"]
 
+
+def _box_mesh_xml(name: str, sx: float, sy: float, sz: float, extra_blocks: list[tuple] | None = None) -> str:
+    """Build a valid 3MF model XML with a main box plus optional embossed relief strokes on top."""
+    verts = []
+    tris = []
+
+    def add_box(x0, y0, z0, x1, y1, z1):
+        base = len(verts)
+        verts.extend([
+            (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+            (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+        ])
+        for a, b, c in [
+            (0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7),
+            (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
+            (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7),
+        ]:
+            tris.append((base + a, base + b, base + c))
+
+    add_box(0.0, 0.0, 0.0, sx, sy, sz)
+    for bx in extra_blocks or []:
+        add_box(*bx)
+
+    v_xml = "\n".join(f'          <vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in verts)
+    t_xml = "\n".join(f'          <triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in tris)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model" name="{name}">
+      <mesh>
+        <vertices>
+{v_xml}
+        </vertices>
+        <triangles>
+{t_xml}
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="1"/></build>
+</model>
+"""
+
+
+def test_geometry_detects_flat_card_with_letters_and_recommends_02_nozzle(tmp_path):
+    # 85x54x2.0 mm business card with 6 tiny 0.45mm wide embossed letter strokes (0.6mm tall) on top
+    strokes = [(10.0 + i * 2.0, 20.0, 2.0, 10.45 + i * 2.0, 26.0, 2.6) for i in range(6)]
+    card_xml = _box_mesh_xml("Business_Card_Text", 85.0, 54.0, 2.0, extra_blocks=strokes)
+
+    def write_card(fname: str, nozzle: str, wall_gen: str):
+        p = tmp_path / fname
+        cfg = {
+            "printer_model": "Bambu Lab A1",
+            "filament_type": ["PLA"],
+            "layer_height": "0.2",
+            "nozzle_diameter": [nozzle],
+            "wall_generator": wall_gen,
+            "sparse_infill_pattern": "gyroid",
+            "different_settings_to_system": ["", "", ""],
+        }
+        with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("3D/3dmodel.model", card_xml)
+            zf.writestr("Metadata/project_settings.config", json.dumps(cfg))
+        return p
+
+    src_04 = write_card("card_04.3mf", "0.4", "classic")
+    res_04 = process_file(src_04, dry_run=True)
+    advice = res_04.nozzle_advice
+    assert advice is not None
+    assert "flat_card" in advice["detected_features"]
+    assert "embossed_text" in advice["detected_features"]
+    assert advice["recommended_nozzle"] == 0.2
+    assert advice["status"] == "change"
+    assert any("Arachne" in tip for tip in advice["tips"])
+    assert any("ironing" in tip.lower() for tip in advice["tips"])
+    assert any("0.2 mm" in w for w in res_04.warnings)
+
+    # Same card when already using a 0.2 mm nozzle -> status == "optimal" (no swap warning)
+    src_02 = write_card("card_02.3mf", "0.2", "arachne")
+    res_02 = process_file(src_02, dry_run=True)
+    assert res_02.nozzle_advice["status"] == "optimal"
+    assert res_02.nozzle_advice["recommended_nozzle"] == 0.2
+    assert not any("Nozzle recommendation" in w for w in res_02.warnings)
+
+
+def test_geometry_detects_large_structural_part_and_recommends_06_nozzle(make_3mf):
+    src = make_3mf(
+        "big_box.3mf",
+        overrides={"nozzle_diameter": ["0.4"]},
+        box=(180.0, 140.0, 120.0),
+    )
+    res = process_file(src, dry_run=True)
+    advice = res.nozzle_advice
+    assert advice is not None
+    assert "large_structural" in advice["detected_features"]
+    assert advice["recommended_nozzle"] == 0.6
+    assert advice["status"] == "change"
+    assert any("0.6 mm" in w for w in res.warnings)
+
+

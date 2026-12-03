@@ -168,6 +168,7 @@ class Result:
     dry_run: bool = False
     parts: list[geometry.PartFootprint] = field(default_factory=list)
     profile: str = "quality"
+    nozzle_advice: dict[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -697,9 +698,21 @@ def process_file(path: str | os.PathLike, preserve_manual: bool = False, dry_run
     sync_different_settings(cfg, changes, len(insp.filament_types))
     warnings = build_warnings(cfg, insp, model, geo, names)
 
+    nozzle_advice = None
+    if geo is not None and geo.parts:
+        cur_nozzle = _num(cfg.get("nozzle_diameter"), 0.4) or 0.4
+        wall_gen = str(_first(cfg.get("wall_generator")) or "")
+        nozzle_advice = geometry.recommend_nozzle(geo.parts, current_nozzle=cur_nozzle, wall_generator=wall_gen)
+        if nozzle_advice["status"] == "change":
+            detected = ", ".join(nozzle_advice["detected_labels"])
+            warnings.append(
+                f"Nozzle recommendation ({detected}): {nozzle_advice['headline']} "
+                f"(current: {nozzle_advice['current_nozzle']:g} mm -> recommended: {nozzle_advice['recommended_nozzle']:g} mm)."
+            )
+
     result = Result(source=source, output=None, inspection=insp, issues=issues, changes=changes,
                     warnings=warnings, dry_run=dry_run, parts=list(geo.parts) if geo else [],
-                    profile=profile)
+                    profile=profile, nozzle_advice=nozzle_advice)
     if dry_run:
         return result
 

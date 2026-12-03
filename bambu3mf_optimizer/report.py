@@ -75,6 +75,7 @@ def to_dict(result: Result) -> dict:
             {"setting": c.key, "before": c.before, "after": c.after, "reason": c.reason} for c in result.changes
         ],
         "warnings": result.warnings,
+        "nozzle_advice": result.nozzle_advice,
     }
 
 

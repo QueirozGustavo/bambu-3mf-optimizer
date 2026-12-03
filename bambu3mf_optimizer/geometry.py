@@ -31,6 +31,11 @@ class PartFootprint:
     contact_area: float
     size_x: float
     size_y: float
+    triangle_count: int = 0
+    p25_edge_mm: float = 0.0
+    fine_edge_ratio: float = 0.0
+    has_top_relief: bool = False
+    features: list[str] = field(default_factory=list)
 
     @property
     def slenderness(self) -> float:
@@ -50,6 +55,8 @@ class _Obj:
     oid: str
     name: str
     vertices: array = field(default_factory=lambda: array("d"))
+    tri_sample: array = field(default_factory=lambda: array("I"))
+    triangle_count: int = 0
     components: list = field(default_factory=list)
 
 
@@ -125,6 +132,15 @@ class _ModelParser:
                         self.painted_supports = True
                     if not self.painted_colors and (elem.get("paint_color") or elem.get("mmu_segmentation")):
                         self.painted_colors = True
+                    if current is not None:
+                        current.triangle_count += 1
+                        if len(current.tri_sample) < 18000:  # up to 6,000 triangles sampled per object
+                            try:
+                                current.tri_sample.extend(
+                                    (int(elem.get("v1", 0)), int(elem.get("v2", 0)), int(elem.get("v3", 0)))
+                                )
+                            except ValueError:
+                                pass
                 elif tag == "component" and current is not None:
                     current.components.append(
                         (
@@ -190,45 +206,258 @@ def _hull_area(points: set[tuple[float, float]]) -> float:
     return abs(area) / 2.0
 
 
+_TEXT_NAME_HINTS = (
+    "text_shape", "text", "letter", "font", "nameplate", "logo", "emblem", "label",
+    "sign", "plaque", "badge", "keychain", "coaster", "tag", "card", "token", "coin",
+)
+_MINI_NAME_HINTS = ("mini", "miniature", "figurine", "chibi", "bust", "statue")
+
+FEATURE_LABELS = {
+    "flat_card": "Flat Card / Plaque",
+    "embossed_text": "Embossed Letters / Relief",
+    "fine_detail": "Fine Detail",
+    "miniature": "Miniature",
+    "large_structural": "Large Structural",
+}
+
+
+def _classify_part(
+    name: str,
+    size_x: float,
+    size_y: float,
+    height: float,
+    triangle_count: int,
+    p25_edge_mm: float,
+    fine_edge_ratio: float,
+    has_top_relief: bool,
+) -> list[str]:
+    features: list[str] = []
+    max_xy = max(size_x, size_y)
+    max_dim = max(size_x, size_y, height)
+    flatness = max_xy / max(height, 0.1)
+    low_name = (name or "").lower()
+
+    is_flat_card = height <= 10.5 and max_xy >= 25.0 and flatness >= 3.8
+    if is_flat_card:
+        features.append("flat_card")
+
+    name_has_text = any(tok in low_name for tok in _TEXT_NAME_HINTS)
+    is_embossed = (
+        (has_top_relief and fine_edge_ratio >= 0.25 and triangle_count >= 40)
+        or (is_flat_card and has_top_relief and p25_edge_mm > 0 and p25_edge_mm <= 0.9)
+        or (name_has_text and (has_top_relief or (p25_edge_mm > 0 and p25_edge_mm <= 0.9)))
+    )
+    if is_embossed:
+        features.append("embossed_text")
+
+    is_fine = (
+        (p25_edge_mm > 0 and p25_edge_mm <= 0.55 and fine_edge_ratio >= 0.45 and triangle_count >= 300)
+        or (max_dim <= 55.0 and p25_edge_mm > 0 and p25_edge_mm <= 0.65 and triangle_count >= 200)
+    )
+    if is_fine:
+        features.append("fine_detail")
+
+    is_mini = max_dim <= 55.0 and not is_flat_card and (
+        is_fine or triangle_count >= 1500 or any(tok in low_name for tok in _MINI_NAME_HINTS)
+    )
+    if is_mini:
+        features.append("miniature")
+
+    is_large_structural = (
+        max_dim >= 120.0
+        and not is_fine
+        and not is_embossed
+        and fine_edge_ratio < 0.15
+        and (p25_edge_mm == 0.0 or p25_edge_mm >= 1.8)
+    )
+    if is_large_structural:
+        features.append("large_structural")
+
+    return features
+
+
 def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
     zmin, zmax = math.inf, -math.inf
     xmin = ymin = math.inf
     xmax = ymax = -math.inf
+    world_meshes = []
+    total_tris = 0
+
     for obj, t in meshes:
         v = obj.vertices
+        n_verts = len(v) // 3
+        total_tris += obj.triangle_count
+        wverts: list[tuple[float, float, float]] = []
         for i in range(0, len(v), 3):
             x, y, z = v[i], v[i + 1], v[i + 2]
             wx = x * t[0] + y * t[3] + z * t[6] + t[9]
             wy = x * t[1] + y * t[4] + z * t[7] + t[10]
             wz = x * t[2] + y * t[5] + z * t[8] + t[11]
+            wverts.append((wx, wy, wz))
             zmin = min(zmin, wz)
             zmax = max(zmax, wz)
             xmin, xmax = min(xmin, wx), max(xmax, wx)
             ymin, ymax = min(ymin, wy), max(ymax, wy)
+        world_meshes.append((obj, wverts, n_verts))
     if zmin is math.inf:
         return None
 
     bottom: set[tuple[float, float]] = set()
     limit = zmin + _BOTTOM_TOLERANCE_MM
-    for obj, t in meshes:
-        v = obj.vertices
-        for i in range(0, len(v), 3):
-            x, y, z = v[i], v[i + 1], v[i + 2]
-            if x * t[2] + y * t[5] + z * t[8] + t[11] <= limit:
-                bottom.add(
-                    (
-                        round(x * t[0] + y * t[3] + z * t[6] + t[9], 2),
-                        round(x * t[1] + y * t[4] + z * t[7] + t[10], 2),
-                    )
-                )
+    min_edges: list[float] = []
+    top_z_buckets: dict[int, float] = {}  # quantized 0.1mm z -> upward horizontal area
+    height = zmax - zmin
+
+    for obj, wverts, n_verts in world_meshes:
+        for wx, wy, wz in wverts:
+            if wz <= limit:
+                bottom.add((round(wx, 2), round(wy, 2)))
+
+        ts = obj.tri_sample
+        for i in range(0, len(ts), 3):
+            v1, v2, v3 = ts[i], ts[i + 1], ts[i + 2]
+            if v1 >= n_verts or v2 >= n_verts or v3 >= n_verts:
+                continue
+            a, b, c = wverts[v1], wverts[v2], wverts[v3]
+            e1 = math.dist(a, b)
+            e2 = math.dist(b, c)
+            e3 = math.dist(c, a)
+            shortest = min(e1, e2, e3)
+            if shortest > 1e-6:
+                min_edges.append(shortest)
+
+            # Detect stepped horizontal plateaus near the top (embossed text / relief)
+            e1x, e1y, e1z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            e2x, e2y, e2z = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+            nx = e1y * e2z - e1z * e2y
+            ny = e1z * e2x - e1x * e2z
+            nz = e1x * e2y - e1y * e2x
+            mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+            if mag > 1e-8 and nz / mag > 0.94:
+                cz = (a[2] + b[2] + c[2]) / 3.0
+                if cz > zmin + 0.15 and cz >= zmax - max(3.5, height * 0.45):
+                    zb = int(round(cz * 10.0))
+                    top_z_buckets[zb] = top_z_buckets.get(zb, 0.0) + 0.5 * mag
+
+    p25_edge = 0.0
+    fine_ratio = 0.0
+    if min_edges:
+        min_edges.sort()
+        p25_edge = min_edges[len(min_edges) // 4]
+        fine_count = sum(1 for e in min_edges if e < 0.75)
+        fine_ratio = fine_count / len(min_edges)
+
+    # Top relief exists when there are >= 2 meaningful upward plateaus separated by 0.2..3.0 mm
+    significant_z = sorted(z for z, area in top_z_buckets.items() if area >= 0.5)
+    has_top_relief = False
+    if len(significant_z) >= 2:
+        for idx in range(len(significant_z) - 1):
+            gap_mm = (significant_z[-1] - significant_z[idx]) / 10.0
+            if 0.2 <= gap_mm <= 3.5:
+                has_top_relief = True
+                break
+
+    size_x = xmax - xmin
+    size_y = ymax - ymin
+    features = _classify_part(
+        name=name,
+        size_x=size_x,
+        size_y=size_y,
+        height=height,
+        triangle_count=total_tris,
+        p25_edge_mm=p25_edge,
+        fine_edge_ratio=fine_ratio,
+        has_top_relief=has_top_relief,
+    )
+
     return PartFootprint(
         object_id=object_id,
         name=name,
-        height=zmax - zmin,
+        height=height,
         contact_area=_hull_area(bottom),
-        size_x=xmax - xmin,
-        size_y=ymax - ymin,
+        size_x=size_x,
+        size_y=size_y,
+        triangle_count=total_tris,
+        p25_edge_mm=round(p25_edge, 3),
+        fine_edge_ratio=round(fine_ratio, 3),
+        has_top_relief=has_top_relief,
+        features=features,
     )
+
+
+def recommend_nozzle(
+    parts: list[PartFootprint],
+    current_nozzle: float = 0.4,
+    wall_generator: str = "",
+) -> dict:
+    """Classify project geometry and recommend the optimal Bambu nozzle size + slicer tips."""
+    all_features: list[str] = []
+    for part in parts:
+        for feat in part.features:
+            if feat not in all_features:
+                all_features.append(feat)
+
+    labels = [FEATURE_LABELS[f] for f in all_features if f in FEATURE_LABELS]
+    if not labels:
+        labels = ["Standard Geometry"]
+
+    has_text = "embossed_text" in all_features
+    has_fine = "fine_detail" in all_features
+    has_mini = "miniature" in all_features
+    has_card = "flat_card" in all_features
+    has_large = "large_structural" in all_features and not (has_text or has_fine or has_mini)
+
+    tips: list[str] = []
+    if has_text or has_fine or has_mini:
+        rec = 0.2
+        if current_nozzle > 0.25:
+            headline = "Switch to a 0.2 mm nozzle for sharp letters & fine details"
+            reason = (
+                "Detected fine embossed text/relief or small-feature geometry that a "
+                f"{current_nozzle:g} mm nozzle can blur or skip."
+            )
+        else:
+            headline = f"{current_nozzle:g} mm nozzle is ideal for these fine details"
+            reason = "Fine text/relief or miniature geometry matches your configured 0.2 mm nozzle."
+        if wall_generator.lower() != "arachne":
+            tips.append("Set Wall generator to Arachne so thin letter strokes and sharp corners print without gaps.")
+        tips.append("Use a 0.08–0.12 mm layer height for crisp top letters and miniature surfaces.")
+        if has_card:
+            tips.append("Flat card/plaque detected: enable Top surface ironing (or print multicolor face-down on Textured PEI).")
+    elif has_large:
+        rec = 0.6
+        if current_nozzle < 0.55:
+            headline = "Consider a 0.6 mm nozzle for faster, stronger large prints"
+            reason = (
+                f"Detected large, low-detail structural geometry; upgrading from {current_nozzle:g} mm to 0.6 mm "
+                "cuts print time by ~35–45% with stronger walls."
+            )
+        else:
+            headline = f"{current_nozzle:g} mm nozzle is well suited for this large part"
+            reason = "Large structural geometry pairs well with a wider nozzle."
+        tips.append("With a 0.6 mm nozzle, 0.24–0.30 mm layers keep print time short and layer bonding strong.")
+    else:
+        rec = 0.4
+        if abs(current_nozzle - 0.4) > 0.05:
+            headline = "0.4 mm nozzle is the best all-around choice for this geometry"
+            reason = f"Current nozzle is {current_nozzle:g} mm; standard geometry balances speed and detail best at 0.4 mm."
+        else:
+            headline = "0.4 mm nozzle is well suited for this geometry"
+            reason = "Balanced part size and detail level — no nozzle change needed."
+        if has_card:
+            tips.append("Flat card/plaque detected: enable Top surface ironing (or print multicolor face-down on Textured PEI).")
+
+    needs_change = abs(rec - current_nozzle) > 0.05
+    return {
+        "current_nozzle": round(float(current_nozzle), 2),
+        "recommended_nozzle": rec,
+        "status": "change" if needs_change else "optimal",
+        "detected_features": all_features,
+        "detected_labels": labels,
+        "headline": headline,
+        "reason": reason,
+        "tips": tips,
+    }
 
 
 def analyze(zf: zipfile.ZipFile, names: dict[str, str] | None = None) -> GeometryReport:
