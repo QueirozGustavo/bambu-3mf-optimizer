@@ -732,6 +732,7 @@ def process_file(
     profile: str = "quality",
     auto_brim: bool = False,
     hide_lines: str = "off",
+    orca_ultra: bool = False,
 ) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
@@ -785,11 +786,98 @@ def process_file(
                     new_z = support_top_z_distance(insp.material, 0.12)
                     ed_hl.set("support_top_z_distance", _fmt(new_z), f"Recalibrated for 0.12 mm layer height ({insp.material})")
             ed_hl.set("ironing_type", "top", "Iron top surfaces smooth to erase top print lines")
+            ed_hl.set("seam_slope_type", "contour", "OrcaSlicer Scarf Joint Seam blends the Z-seam on outer contours")
+            ed_hl.set("seam_slope_conditional", "1", "Apply scarf ramp only on smooth curves (keeps sharp corners crisp)")
+            ed_hl.set("seam_slope_start_height", "10%", "Gradual scarf ramp start reduces visible seam ridge")
+            ed_hl.set("seam_slope_steps", "10", "Smooth 10-step scarf transition along the outer wall")
         elif hide_lines == "fuzzy":
             ed_hl.set("fuzzy_skin", "contour", "Subtle matte micro-texture hides layer lines on outer walls")
             ed_hl.set("fuzzy_skin_thickness", "0.15", "Fine 0.15 mm grain keeps details sharp while masking lines")
             ed_hl.set("fuzzy_skin_point_distance", "0.3", "Tight 0.3 mm spacing for a uniform matte finish")
         changes.extend(ed_hl.changes)
+
+    if orca_ultra:
+        ed_ou = _Editor(cfg)
+        # OrcaSlicer Wiki: Inner/Outer/Inner requires >=3 walls for best external finish & accuracy
+        ed_ou.map_numeric(
+            "wall_loops",
+            lambda v: max(v, 3.0),
+            "3",
+            "OrcaSlicer Wiki: at least 3 walls required for Inner/Outer/Inner order",
+        )
+        ed_ou.set(
+            "wall_sequence",
+            "inner-outer-inner wall",
+            "OrcaSlicer Wiki: prints outer wall undisturbed for best finish & dimensional accuracy",
+        )
+        ed_ou.set(
+            "precise_outer_wall",
+            "1",
+            "OrcaSlicer Wiki: prevents inner walls/infill from pushing out the visible outer wall",
+        )
+        ed_ou.set(
+            "wipe_before_external_loop",
+            "1",
+            "OrcaSlicer Wiki: hides de-retraction blobs inside the wall before external loop",
+        )
+        ed_ou.set(
+            "small_area_infill_flow_compensation",
+            "1",
+            "OrcaSlicer Wiki: prevents over-extrusion on tiny top details & embossed text",
+        )
+        ed_ou.set(
+            "seam_slope_type",
+            "contour",
+            "OrcaSlicer Wiki: Scarf Joint Seam blends the vertical Z-seam into outer contours",
+        )
+        ed_ou.set(
+            "seam_slope_conditional",
+            "1",
+            "OrcaSlicer Wiki: scarf seam only on curved surfaces (preserves sharp corners)",
+        )
+        ed_ou.set(
+            "seam_slope_start_height",
+            "10%",
+            "OrcaSlicer Wiki: gradual scarf ramp start minimizes seam artifacts",
+        )
+        ed_ou.set(
+            "seam_slope_steps",
+            "10",
+            "OrcaSlicer Wiki: 10-step ramp for seamless outer-wall transitions",
+        )
+        ed_ou.set(
+            "detect_overhang_wall",
+            "1",
+            "OrcaSlicer Wiki: detect overhanging walls for adaptive overhang slowdown",
+        )
+        ed_ou.set(
+            "enable_overhang_speed",
+            "1",
+            "OrcaSlicer Wiki: slow down on steep overhangs to prevent curling and sagging",
+            list_default=True,
+        )
+        ed_ou.map_numeric(
+            "overhang_2_4_speed",
+            lambda v: min(v, 50.0) if v > 0 else 50.0,
+            "50",
+            "OrcaSlicer Wiki: 25-50% overhang speed cap (50 mm/s)",
+            list_default=True,
+        )
+        ed_ou.map_numeric(
+            "overhang_3_4_speed",
+            lambda v: min(v, 30.0) if v > 0 else 30.0,
+            "30",
+            "OrcaSlicer Wiki: 50-75% overhang speed cap (30 mm/s)",
+            list_default=True,
+        )
+        ed_ou.map_numeric(
+            "overhang_4_4_speed",
+            lambda v: min(v, 15.0) if v > 0 else 15.0,
+            "15",
+            "OrcaSlicer Wiki: 75-100% steep overhang speed cap (15 mm/s)",
+            list_default=True,
+        )
+        changes.extend(ed_ou.changes)
 
     if auto_brim and brim_advice is not None and brim_advice["needed"]:
         ed = _Editor(cfg)
