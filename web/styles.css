@@ -3896,3 +3896,155 @@ html {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Clean Studio Layout: Compact Intro, Advanced Drawer & Result Card Tabs
+   ========================================================================== */
+
+.workbench-intro {
+  margin-bottom: 18px;
+}
+
+.workbench-intro h1 {
+  margin: 0 0 4px;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.workbench-intro p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.advanced-drawer {
+  margin-top: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.advanced-drawer-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.advanced-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-drawer-summary:hover {
+  background: var(--bg-inset);
+  color: var(--ink-primary);
+}
+
+.advanced-drawer-chevron {
+  font-size: 12px;
+  transition: transform 0.18s ease;
+}
+
+.advanced-drawer[open] .advanced-drawer-chevron {
+  transform: rotate(180deg);
+}
+
+.advanced-drawer-body {
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.advanced-drawer-body .paint-panel,
+.advanced-drawer-body .options-bar {
+  margin-top: 12px;
+  border: 1px solid var(--border-subtle);
+  box-shadow: none;
+}
+
+/* Result Card Tabs */
+.card-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 18px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.card-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.card-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  border-radius: 8px 8px 0 0;
+}
+
+.card-tab-btn:hover {
+  color: var(--ink-primary);
+  background: rgba(28, 95, 103, 0.05);
+}
+
+.card-tab-btn.is-active {
+  color: var(--accent-ink);
+  border-bottom-color: var(--accent);
+  background: var(--bg-surface);
+}
+
+.card-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.card-tab-panel {
+  background: var(--bg-surface);
+}
+
+.card-tab-panel[hidden] {
+  display: none;
+}
+
+.card-tab-panel > :last-child {
+  border-bottom: none;
+}
+

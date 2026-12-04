@@ -358,6 +358,8 @@ function attachReferenceImage(file) {
       paintFilenameEl.textContent = file.name;
       paintEmpty.hidden = true;
       paintActive.hidden = false;
+      const advDrawer = document.getElementById("advanced-drawer");
+      if (advDrawer) advDrawer.open = true;
       recomputeImagePalette(false);
       updateButtons();
       resolve();
@@ -966,22 +968,7 @@ function renderResultCard(payload, outBuffer, record = true) {
     card.append(amsStrip);
   }
 
-  // 3D Slice & Layer-Line Preview
-  if (payload.slice_preview && payload.slice_preview.data_url) {
-    card.append(buildSlicePreviewPanel(payload.slice_preview, displayName));
-  }
-
-  // NEW: Tall-part Brim Advisory Banner
-  if (brim && (brim.needed || brim.applied)) {
-    card.append(buildBrimPanel(brim));
-  }
-
-  // Print Time & Filament Estimates Comparison
-  if (res.estimates && res.estimates.profiles) {
-    card.append(buildEstimatesPanel(res.estimates, res.profile));
-  }
-
-  // 3D Print Cost & Selling Price Calculator (auto-filled from .3mf)
+  // Prepare pricing context (syncs standalone pricing view too)
   const pricingCtx = {
     filename: payload.filename || displayName,
     inspection: insp,
@@ -991,43 +978,15 @@ function renderResultCard(payload, outBuffer, record = true) {
   };
   latestPricingContext = pricingCtx;
   renderStandalonePricing();
-  card.append(
-    buildPricingPanel({
-      ...pricingCtx,
-      t,
-      getLang,
-      onOpenSheet: () => switchView("costs"),
-      onOpenCrm: () => switchView("crm"),
-    })
-  );
 
-  // AMS Material Compatibility Matrix
-  if (matRep && (matRep.slots || []).length > 0) {
-    card.append(buildMaterialPanel(matRep));
+  // Build tabbed panels to keep each result card clean and scannable
+  const tabDefs = [];
+
+  // Tab 1: Resumo (Brim, Warnings, Changes table, Diagnosed issues)
+  const summaryPane = el("div", "card-tab-panel");
+  if (brim && (brim.needed || brim.applied)) {
+    summaryPane.append(buildBrimPanel(brim));
   }
-
-  // Always-visible Multipart Slicer (Cut into N Parts) & No-AMS Panel
-  if (outBuffer) {
-    card.append(buildNoAmsPanel(payload.noams || {}, outBuffer, payload.filename || displayName, filaments));
-  }
-
-  // Geometry & Nozzle Advisor
-  if (res.nozzle_advice) {
-    card.append(buildNozzlePanel(res.nozzle_advice));
-  }
-
-  // Parts & Height Calculator
-  const parts = visuals.parts || [];
-  if (parts.length > 0) {
-    card.append(buildPartsCalculator(parts));
-  }
-
-  // Orientation Analysis & Auto-Rotation
-  if (payload.orientation && (payload.orientation.parts || []).length > 0) {
-    card.append(buildOrientationPanel(payload.orientation));
-  }
-
-  // Warnings
   if (warnings.length > 0) {
     const warnBlock = el("div", "callout-block callout-block--warn");
     warnBlock.append(el("p", "callout-title", t("warningsTitle", { n: warnings.length })));
@@ -1036,10 +995,8 @@ function renderResultCard(payload, outBuffer, record = true) {
       ul.append(el("li", "", w));
     }
     warnBlock.append(ul);
-    card.append(warnBlock);
+    summaryPane.append(warnBlock);
   }
-
-  // Changes table
   if (changes.length > 0) {
     const scroll = el("div", "table-scroll");
     const table = el("table", "changes-table");
@@ -1069,12 +1026,10 @@ function renderResultCard(payload, outBuffer, record = true) {
     }
     table.append(tbody);
     scroll.append(table);
-    card.append(scroll);
+    summaryPane.append(scroll);
   } else {
-    card.append(el("div", "empty-changes", t("noChanges")));
+    summaryPane.append(el("div", "empty-changes", t("noChanges")));
   }
-
-  // Collapsible diagnosed issues
   if (issues.length > 0) {
     const details = el("details", "issues-details");
     details.append(el("summary", "", t("diagnosedIssues", { n: issues.length })));
@@ -1083,7 +1038,98 @@ function renderResultCard(payload, outBuffer, record = true) {
       ul.append(el("li", "", issue));
     }
     details.append(ul);
-    card.append(details);
+    summaryPane.append(details);
+  }
+  tabDefs.push({ id: "summary", label: t("tabSummary"), badge: changes.length ? String(changes.length) : "", pane: summaryPane });
+
+  // Tab 2: Preview & Linhas (3D Slice Preview + Orientation)
+  const hasPreview = Boolean(payload.slice_preview && payload.slice_preview.data_url);
+  const hasOrient = Boolean(payload.orientation && (payload.orientation.parts || []).length > 0);
+  if (hasPreview || hasOrient) {
+    const previewPane = el("div", "card-tab-panel");
+    if (hasPreview) {
+      previewPane.append(buildSlicePreviewPanel(payload.slice_preview, displayName));
+    }
+    if (hasOrient) {
+      previewPane.append(buildOrientationPanel(payload.orientation));
+    }
+    tabDefs.push({ id: "preview", label: t("tabPreview"), badge: "", pane: previewPane });
+  }
+
+  // Tab 3: Dividir / Sem AMS (Always-visible Multipart Slicer + No-AMS)
+  if (outBuffer) {
+    const splitPane = el("div", "card-tab-panel");
+    splitPane.append(buildNoAmsPanel(payload.noams || {}, outBuffer, payload.filename || displayName, filaments));
+    tabDefs.push({ id: "split", label: t("tabSplit"), badge: "", pane: splitPane });
+  }
+
+  // Tab 4: Tempo & Bico (Estimates + Nozzle + Parts + Materials)
+  const parts = visuals.parts || [];
+  const hasTech = Boolean(
+    (res.estimates && res.estimates.profiles) ||
+      res.nozzle_advice ||
+      parts.length > 0 ||
+      (matRep && (matRep.slots || []).length > 0)
+  );
+  if (hasTech) {
+    const techPane = el("div", "card-tab-panel");
+    if (res.estimates && res.estimates.profiles) {
+      techPane.append(buildEstimatesPanel(res.estimates, res.profile));
+    }
+    if (res.nozzle_advice) {
+      techPane.append(buildNozzlePanel(res.nozzle_advice));
+    }
+    if (matRep && (matRep.slots || []).length > 0) {
+      techPane.append(buildMaterialPanel(matRep));
+    }
+    if (parts.length > 0) {
+      techPane.append(buildPartsCalculator(parts));
+    }
+    tabDefs.push({ id: "tech", label: t("tabTech"), badge: "", pane: techPane });
+  }
+
+  // Tab 5: Preço & Orçamento
+  const pricingPane = el("div", "card-tab-panel");
+  pricingPane.append(
+    buildPricingPanel({
+      ...pricingCtx,
+      t,
+      getLang,
+      onOpenSheet: () => switchView("costs"),
+      onOpenCrm: () => switchView("crm"),
+    })
+  );
+  tabDefs.push({ id: "pricing", label: t("tabPricing"), badge: "", pane: pricingPane });
+
+  // Render tab bar + active pane switcher
+  const tabBar = el("div", "card-tabs");
+  tabBar.setAttribute("role", "tablist");
+  const tabBtns = [];
+  for (let i = 0; i < tabDefs.length; i++) {
+    const def = tabDefs[i];
+    const btn = el("button", `card-tab-btn${i === 0 ? " is-active" : ""}`);
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", i === 0 ? "true" : "false");
+    btn.append(el("span", "", def.label));
+    if (def.badge) {
+      btn.append(el("span", "card-tab-badge", def.badge));
+    }
+    def.pane.hidden = i !== 0;
+    btn.addEventListener("click", () => {
+      for (let j = 0; j < tabDefs.length; j++) {
+        const isSel = j === i;
+        tabBtns[j].classList.toggle("is-active", isSel);
+        tabBtns[j].setAttribute("aria-selected", isSel ? "true" : "false");
+        tabDefs[j].pane.hidden = !isSel;
+      }
+    });
+    tabBtns.push(btn);
+    tabBar.append(btn);
+  }
+  card.append(tabBar);
+  for (const def of tabDefs) {
+    card.append(def.pane);
   }
 
   card.dataset.search = `${displayName} ${payload.filename || ""} ${insp.printer} ${insp.material} ${changes.map((c) => c.setting).join(" ")}`;
@@ -2264,6 +2310,7 @@ if (resultFilter) {
 }
 
 const viewOptimizer = document.getElementById("view-optimizer");
+const viewPricing = document.getElementById("view-pricing");
 const viewCostsSheet = document.getElementById("view-costs-sheet");
 const viewCrm = document.getElementById("view-crm");
 const viewSpools = document.getElementById("view-spools");
@@ -2339,12 +2386,19 @@ function renderSpoolsView() {
 }
 
 function switchView(view) {
-  activeView = view === "costs" || view === "crm" || view === "spools" ? view : "optimizer";
+  activeView =
+    view === "pricing" || view === "costs" || view === "crm" || view === "spools"
+      ? view
+      : "optimizer";
   if (viewOptimizer) viewOptimizer.hidden = activeView !== "optimizer";
+  if (viewPricing) viewPricing.hidden = activeView !== "pricing";
   if (viewCostsSheet) viewCostsSheet.hidden = activeView !== "costs";
   if (viewCrm) viewCrm.hidden = activeView !== "crm";
   if (viewSpools) viewSpools.hidden = activeView !== "spools";
-  if (activeView === "costs") {
+  if (activeView === "pricing") {
+    renderStandalonePricing();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  } else if (activeView === "costs") {
     renderCostsSheet();
     window.scrollTo({ top: 0, behavior: "smooth" });
   } else if (activeView === "crm") {
@@ -2355,24 +2409,31 @@ function switchView(view) {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
+    const isPricingLink = item.getAttribute("data-open-pricing") === "true";
     const isSheetLink = item.getAttribute("data-open-sheet") === "true";
     const isCrmLink = item.getAttribute("data-open-crm") === "true";
     const isSpoolsLink = item.getAttribute("data-open-spools") === "true";
-    if (activeView === "costs") {
+    const isOptLink = item.getAttribute("data-nav") === "optimizer";
+    if (activeView === "pricing") {
+      item.classList.toggle("is-active", isPricingLink);
+    } else if (activeView === "costs") {
       item.classList.toggle("is-active", isSheetLink);
     } else if (activeView === "crm") {
       item.classList.toggle("is-active", isCrmLink);
     } else if (activeView === "spools") {
       item.classList.toggle("is-active", isSpoolsLink);
-    } else if (isSheetLink || isCrmLink || isSpoolsLink) {
-      item.classList.remove("is-active");
+    } else {
+      item.classList.toggle("is-active", isOptLink);
     }
   }
 }
 
 for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
   navItem.addEventListener("click", (e) => {
-    if (navItem.getAttribute("data-open-sheet") === "true") {
+    if (navItem.getAttribute("data-open-pricing") === "true") {
+      e.preventDefault();
+      switchView("pricing");
+    } else if (navItem.getAttribute("data-open-sheet") === "true") {
       e.preventDefault();
       switchView("costs");
     } else if (navItem.getAttribute("data-open-crm") === "true") {
@@ -2381,8 +2442,10 @@ for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
     } else if (navItem.getAttribute("data-open-spools") === "true") {
       e.preventDefault();
       switchView("spools");
-    } else if (activeView !== "optimizer") {
+    } else {
+      e.preventDefault();
       switchView("optimizer");
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   });
 }
