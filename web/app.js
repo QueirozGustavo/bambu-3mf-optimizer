@@ -2408,7 +2408,7 @@ function switchView(view) {
     renderSpoolsView();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
-  for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
+  for (const item of document.querySelectorAll(".topnav .nav-item")) {
     const isPricingLink = item.getAttribute("data-open-pricing") === "true";
     const isSheetLink = item.getAttribute("data-open-sheet") === "true";
     const isCrmLink = item.getAttribute("data-open-crm") === "true";
@@ -2428,7 +2428,7 @@ function switchView(view) {
   }
 }
 
-for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
+for (const navItem of document.querySelectorAll(".topnav .nav-item")) {
   navItem.addEventListener("click", (e) => {
     if (navItem.getAttribute("data-open-pricing") === "true") {
       e.preventDefault();
@@ -2447,6 +2447,15 @@ for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
       switchView("optimizer");
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
+  });
+}
+
+const brandHomeLink = document.getElementById("brand-home-link");
+if (brandHomeLink) {
+  brandHomeLink.addEventListener("click", (e) => {
+    e.preventDefault();
+    switchView("optimizer");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   });
 }
 

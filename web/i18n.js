@@ -425,6 +425,11 @@ export const TRANSLATIONS = {
     tabSplit: "Dividir / Sem AMS",
     tabTech: "Tempo & Bico",
     tabPricing: "Preço & Orçamento",
+    navShortOpt: "Otimizador",
+    navShortCalc: "Calculadora",
+    navShortSheet: "Planilha",
+    navShortOrders: "Pedidos",
+    navShortSpools: "Estoque",
   },
   en: {
     pageTitle: "Sala de Máquinas 3D — Bambu 3MF Optimizer",
@@ -846,6 +851,11 @@ export const TRANSLATIONS = {
     tabSplit: "Split / No-AMS",
     tabTech: "Time & Nozzle",
     tabPricing: "Cost & Quote",
+    navShortOpt: "Optimizer",
+    navShortCalc: "Calculator",
+    navShortSheet: "Cost Sheet",
+    navShortOrders: "Orders",
+    navShortSpools: "Spools",
   },
 };
 
