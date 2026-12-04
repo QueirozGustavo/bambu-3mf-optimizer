@@ -41,40 +41,16 @@
 
         <nav class="sidebar-nav">
           <div class="sidebar-section-label" data-i18n="navSectionStudio">Estúdio</div>
-          <a class="nav-item is-active" href="#top" data-nav="home">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-            <span data-i18n="navHome">Início</span>
-          </a>
-          <a class="nav-item" href="#workbench" data-nav="optimizer">
+          <a class="nav-item is-active" href="#top" data-nav="optimizer">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
             <span data-i18n="navOptimizer">Otimizador 3MF</span>
           </a>
-
-          <div class="sidebar-section-label" data-i18n="navSectionTools">Ferramentas</div>
-          <a class="nav-item" href="#paint-panel" data-nav="paint">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/></svg>
-            <span data-i18n="navPaint">Pintar por Foto</span>
-          </a>
-          <a class="nav-item" href="#options-bar" data-nav="orientation">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-            <span data-i18n="navOrientation">Orientação 3D</span>
-          </a>
-          <a class="nav-item" href="#results-section" data-nav="nozzle">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22l4-8V6H8v8l4 8z"/><line x1="8" y1="6" x2="16" y2="6"/><rect x="9" y="2" width="6" height="4"/></svg>
-            <span data-i18n="navNozzle">Bico &amp; Geometria</span>
-          </a>
-          <a class="nav-item" href="#results-section" data-nav="materials">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
-            <span data-i18n="navMaterials">Materiais AMS</span>
-          </a>
-          <a class="nav-item" href="#results-section" data-nav="estimates">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            <span data-i18n="navEstimates">Tempo &amp; Filamento</span>
-          </a>
-          <a class="nav-item" href="#pricing-section" data-nav="pricing">
+          <a class="nav-item" href="#pricing" data-nav="pricing" data-open-pricing="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
             <span data-i18n="navPricing">Custo &amp; Preço 3D</span>
           </a>
+
+          <div class="sidebar-section-label" data-i18n="navSectionManage">Gestão</div>
           <a class="nav-item" href="#costs-sheet" data-nav="costs-sheet" data-open-sheet="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
             <span data-i18n="navCostsSheet">Planilha de Custos</span>
@@ -106,7 +82,7 @@
 
       <!-- Main Column -->
       <div class="mw-content-col" id="top">
-        <!-- Sticky MakerWorld-style Top Bar -->
+        <!-- Sticky Top Bar -->
         <header class="mw-topbar">
           <div class="topbar-left">
             <button
@@ -165,18 +141,11 @@
           </div>
         </header>
 
-        <!-- MakerWorld-style Horizontal Category / Profile Pills Strip -->
-        <div class="mw-catbar" role="region" aria-label="Print focus quick switch">
-          <div class="catbar-inner">
-            <span class="catbar-label" data-i18n="catAll">Foco de Impressão:</span>
-            <button class="cat-pill is-active" type="button" data-cat-profile="quality" data-i18n="profileQuality">Qualidade</button>
-            <button class="cat-pill" type="button" data-cat-profile="balanced" data-i18n="profileBalanced">Equilibrado</button>
-            <button class="cat-pill" type="button" data-cat-profile="speed" data-i18n="profileSpeed">Velocidade</button>
-            <button class="cat-pill" type="button" data-cat-profile="strength" data-i18n="profileStrength">Resistência</button>
-          </div>
-        </div>
-
         <main class="mw-main">
+          <section id="view-pricing" class="costs-sheet-view" aria-label="3D Print Cost & Price Calculator" hidden>
+            <div id="standalone-pricing-mount"></div>
+          </section>
+
           <section id="view-costs-sheet" class="costs-sheet-view" aria-label="Costs and Rates Sheet" hidden>
             <div id="costs-sheet-mount"></div>
           </section>
@@ -190,89 +159,13 @@
           </section>
 
           <div id="view-optimizer">
-          <!-- Hero Banner -->
-          <section class="mw-hero" aria-label="Overview">
-            <div class="hero-copy">
-              <p class="hero-eyebrow" data-i18n="heroEyebrow">Bambu Studio · A1 / A1 mini + AMS</p>
-              <h1 data-i18n="heroTitle">Prepare projetos .3mf para impressões limpas e sem falhas</h1>
-              <p class="hero-desc" data-i18n="heroDesc">
-                Inspecione fatiamento, ative auto-brim em peças altas, valide materiais AMS, compare tempo e filamento por perfil, analise o bico ideal e pinte modelos a partir de uma foto — 100% local.
-              </p>
-              <div class="hero-cta-row">
-                <button id="btn-hero-browse" class="btn btn-primary" type="button" data-i18n="heroCtaPrimary">
-                  Selecionar arquivos .3mf
-                </button>
-                <button id="btn-hero-sample" class="btn btn-secondary" type="button" data-i18n="heroCtaSample">
-                  Testar projeto exemplo
-                </button>
-              </div>
-            </div>
-
-            <div class="hero-brand-card" aria-hidden="true">
-              <img
-                class="hero-logo-full"
-                src="./assets/logo.png"
-                alt="Sala de Máquinas 3D logo"
-                width="132"
-                height="135"
-              />
-            </div>
-          </section>
-
-          <!-- MakerWorld-style Studio Tools Visual Grid -->
-          <section class="mw-explore" aria-label="Studio tools">
-            <div class="section-head">
-              <div>
-                <h2 class="section-title" data-i18n="exploreHeading">Ferramentas do Estúdio</h2>
-                <p class="section-sub" data-i18n="exploreSub">Tudo o que você precisa antes de fatiar no Bambu Studio</p>
-              </div>
-            </div>
-            <div class="explore-grid">
-              <a class="explore-card" href="#workbench">
-                <div class="explore-thumb">
-                  <img src="./assets/card-optimize.webp" alt="" loading="lazy" width="360" height="270" />
-                  <span class="explore-badge" data-i18n="cardOptTag">Perfis &amp; Brim</span>
-                </div>
-                <div class="explore-body">
-                  <h3 data-i18n="cardOptTitle">Otimizador A1 / AMS</h3>
-                  <p data-i18n="cardOptDesc">Gyroid sem colisão, suportes árvore calibrados e auto-brim para peças altas.</p>
-                </div>
-              </a>
-
-              <a class="explore-card" href="#paint-panel">
-                <div class="explore-thumb">
-                  <img src="./assets/card-paint.webp" alt="" loading="lazy" width="360" height="270" />
-                  <span class="explore-badge" data-i18n="cardPaintTag">Multicor AMS</span>
-                </div>
-                <div class="explore-body">
-                  <h3 data-i18n="cardPaintTitle">Pintar por Referência</h3>
-                  <p data-i18n="cardPaintDesc">Anexe uma imagem para colorir modelos .3mf sem cor automaticamente.</p>
-                </div>
-              </a>
-
-              <a class="explore-card" href="#options-bar">
-                <div class="explore-thumb">
-                  <img src="./assets/card-orient.webp" alt="" loading="lazy" width="360" height="270" />
-                  <span class="explore-badge" data-i18n="cardOrientTag">Estabilidade</span>
-                </div>
-                <div class="explore-body">
-                  <h3 data-i18n="cardOrientTitle">Orientação Inteligente</h3>
-                  <p data-i18n="cardOrientDesc">Detecta overhangs e gira a peça para esconder suportes da face frontal.</p>
-                </div>
-              </a>
-
-              <a class="explore-card" href="#workbench">
-                <div class="explore-thumb">
-                  <img src="./assets/card-nozzle.webp" alt="" loading="lazy" width="360" height="270" />
-                  <span class="explore-badge" data-i18n="cardNozzleTag">Geometria &amp; Tempo</span>
-                </div>
-                <div class="explore-body">
-                  <h3 data-i18n="cardNozzleTitle">Bico &amp; Estimativas</h3>
-                  <p data-i18n="cardNozzleDesc">Recomenda bico 0.2/0.4/0.6 mm e estima tempo e filamento por perfil.</p>
-                </div>
-              </a>
-            </div>
-          </section>
+          <!-- Compact Studio Header -->
+          <header class="workbench-intro">
+            <h1 data-i18n="workbenchHeading">Otimizador Bambu 3MF</h1>
+            <p data-i18n="workbenchSub">
+              Otimize fatiamento A1/AMS, divida em partes, esconda linhas de camada e gere orçamentos — 100% local.
+            </p>
+          </header>
 
           <!-- Primary Optimization Workbench -->
           <section id="workbench" class="workbench" aria-label="3MF Optimizer Workbench">
@@ -365,6 +258,14 @@
               </div>
             </div>
 
+            <details id="advanced-drawer" class="advanced-drawer">
+              <summary class="advanced-drawer-summary">
+                <span class="advanced-drawer-title" data-i18n="advancedDrawerSummary">
+                  Opções avançadas, Esconder linhas &amp; Pintar por foto
+                </span>
+                <span class="advanced-drawer-chevron" aria-hidden="true">▾</span>
+              </summary>
+              <div class="advanced-drawer-body">
             <div id="paint-panel" class="paint-panel" aria-label="Optional reference image auto-painter">
               <input
                 id="image-input"
@@ -499,6 +400,8 @@
                 </label>
               </div>
             </div>
+              </div>
+            </details>
           </section>
 
           <div id="progress-banner" class="progress-banner" role="status" aria-live="polite" hidden>
@@ -522,31 +425,6 @@
               </div>
             </div>
             <div id="results-list" class="results-list"></div>
-          </section>
-
-          <section id="pricing-section" class="pricing-standalone" aria-label="3D Print Cost & Price Calculator">
-            <div id="standalone-pricing-mount"></div>
-          </section>
-
-          <section class="guarantees" aria-label="Safety and privacy guarantees">
-            <div class="guarantee-item">
-              <h2 data-i18n="g1Title">100% Local no Navegador</h2>
-              <p data-i18n="g1Desc">
-                Executa o otimizador Python localmente via WebAssembly (Pyodide). Seus arquivos .3mf e fotos nunca são enviados a servidores.
-              </p>
-            </div>
-            <div class="guarantee-item">
-              <h2 data-i18n="g2Title">Integridade Verificada</h2>
-              <p data-i18n="g2Desc">
-                Todo arquivo gerado passa por testzip(), validação JSON e verificação de CRC. O original nunca é sobrescrito.
-              </p>
-            </div>
-            <div class="guarantee-item">
-              <h2 data-i18n="g3Title">Pronto para o Bambu Studio</h2>
-              <p data-i18n="g3Desc">
-                As alterações são sincronizadas em different_settings_to_system para o Bambu Studio destacar cada ajuste ao abrir.
-              </p>
-            </div>
           </section>
           </div>
         </main>
