@@ -23,6 +23,7 @@ const btnTopbarUpload = document.getElementById("btn-topbar-upload");
 const optAutoBrim = document.getElementById("opt-auto-brim");
 const optHideLines = document.getElementById("opt-hide-lines");
 const optOrcaUltra = document.getElementById("opt-orca-ultra");
+const optEasySupports = document.getElementById("opt-easy-supports");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
@@ -479,6 +480,7 @@ function currentOptions() {
     autoBrim: Boolean(optAutoBrim && optAutoBrim.checked),
     hideLines: (optHideLines && optHideLines.value) || "off",
     orcaUltra: Boolean(optOrcaUltra && optOrcaUltra.checked),
+    easySupports: Boolean(optEasySupports && optEasySupports.checked),
     profile: selectedProfile(),
   };
 }

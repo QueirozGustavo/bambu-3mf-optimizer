@@ -438,7 +438,7 @@ class _Editor:
 
 
 def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False,
-             profile: str = "quality") -> list[Change]:
+             profile: str = "quality", easy_supports: bool = False) -> list[Change]:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
     p = PROFILES[profile]
@@ -454,6 +454,7 @@ def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False,
         ed.set("support_style", "tree_strong", "Stiff trunks resist bed movement on A1")
         ed.set("support_threshold_angle", "30", "Support only real overhangs")
         ed.set("support_on_build_plate_only", "1", "No supports landing on the part surface")
+        ed.set("support_remove_small_overhang", "1", "Skip tiny needle-like support nubs that are hard to remove")
         tree_walls = p["tree_support_wall_count"]
         ed.set(
             "tree_support_wall_count",
@@ -467,12 +468,35 @@ def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False,
             spacing,
             "Lighter base, easy removal" if spacing == "2.5" else "Wider base spacing: faster print, easy removal",
         )
+        ed.set("support_interface_pattern", "rectilinear", "Peels off in one clean strip instead of sticking")
         ed.set("support_interface_top_layers", "2", "Enough interface for a clean finish")
-        ed.set("support_interface_spacing", "0.2", "Dense-but-not-solid interface: smooth, removable")
-        ed.set("support_object_xy_distance", "0.35", "Keeps supports from fusing to walls")
+        iface_spacing = "0.25" if easy_supports else "0.2"
+        xy_dist = "0.45" if easy_supports else "0.35"
         z = support_top_z_distance(insp.material, insp.layer_height)
-        ed.set("support_top_z_distance", _fmt(z),
-               f"{insp.material} @ {insp.layer_height:g} mm layer: clean release without sagging")
+        if easy_supports:
+            z = round(z + 0.02, 2)
+        ed.set(
+            "support_interface_spacing",
+            iface_spacing,
+            "Easy-Peel interface spacing: pops off by hand" if easy_supports else "Dense-but-not-solid interface: smooth, removable",
+        )
+        ed.set(
+            "support_object_xy_distance",
+            xy_dist,
+            "Easy-Peel XY clearance: clean side separation" if easy_supports else "Keeps supports from fusing to walls",
+        )
+        ed.set(
+            "support_top_z_distance",
+            _fmt(z),
+            f"Easy-Peel Z-gap ({insp.material} @ {insp.layer_height:g} mm): effortless hand removal"
+            if easy_supports
+            else f"{insp.material} @ {insp.layer_height:g} mm layer: clean release without sagging",
+        )
+        ed.set(
+            "support_bottom_z_distance",
+            _fmt(z),
+            "Matches top Z-gap so supports never weld from below",
+        )
 
     ed.set("raft_layers", "0", "Raft unnecessary; worse bottom finish")
 
@@ -913,6 +937,7 @@ def process_file(
     auto_brim: bool = False,
     hide_lines: str = "off",
     orca_ultra: bool = False,
+    easy_supports: bool = False,
 ) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
@@ -950,7 +975,7 @@ def process_file(
     insp = inspect(cfg, model, geo)
     issues = diagnose(cfg, insp)
     brim_advice = _compute_brim_advice(cfg, geo)
-    changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile)
+    changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile, easy_supports=easy_supports)
 
     if hide_lines != "off":
         ed_hl = _Editor(cfg)
@@ -964,7 +989,10 @@ def process_file(
                 insp.layer_height = 0.12
                 if insp.support_enabled:
                     new_z = support_top_z_distance(insp.material, 0.12)
+                    if easy_supports:
+                        new_z = round(new_z + 0.02, 2)
                     ed_hl.set("support_top_z_distance", _fmt(new_z), f"Recalibrated for 0.12 mm layer height ({insp.material})")
+                    ed_hl.set("support_bottom_z_distance", _fmt(new_z), "Matches top Z-gap for 0.12 mm layer height")
             ed_hl.set("ironing_type", "top", "Iron top surfaces smooth to erase top print lines")
             ed_hl.set("seam_slope_type", "contour", "OrcaSlicer Scarf Joint Seam blends the Z-seam on outer contours")
             ed_hl.set("seam_slope_conditional", "1", "Apply scarf ramp only on smooth curves (keeps sharp corners crisp)")
