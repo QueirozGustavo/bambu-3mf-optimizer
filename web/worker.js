@@ -1127,6 +1127,7 @@ def optimize_bytes(
     profile: str = "quality",
     auto_brim: bool = False,
     hide_lines: str = "off",
+    orca_ultra: bool = False,
 ):
     safe_name = Path(filename).name or "project.3mf"
     if safe_name.lower().endswith(".gcode.3mf"):
@@ -1160,6 +1161,7 @@ def optimize_bytes(
                 profile=str(profile or "quality"),
                 auto_brim=bool(auto_brim),
                 hide_lines=str(hide_lines or "off"),
+                orca_ultra=bool(orca_ultra),
             )
         except NotBambuProject as exc:
             return (
@@ -1861,7 +1863,8 @@ async function runOptimize(pyodide, id, filename, uint8Data, options = {}, paint
     String(options.orientGoal || "hide_front"),
     String(options.profile || "quality"),
     Boolean(options.autoBrim),
-    String(options.hideLines || "off")
+    String(options.hideLines || "off"),
+    Boolean(options.orcaUltra)
   );
   try {
     const jsonText = tupleProxy.get(0);

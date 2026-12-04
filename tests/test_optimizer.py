@@ -474,6 +474,8 @@ def test_hide_lines_smooth_and_fuzzy_modes(make_3mf):
     assert cfg_s["enable_arc_fitting"] == "1"
     assert cfg_s["wall_generator"] == "arachne"
     assert cfg_s["ironing_type"] == "top"
+    assert cfg_s["seam_slope_type"] == "contour"
+    assert cfg_s["seam_slope_conditional"] == "1"
     assert cfg_s["support_top_z_distance"] == "0.16"
 
     fuzzy = process_file(src, hide_lines="fuzzy")
@@ -482,3 +484,40 @@ def test_hide_lines_smooth_and_fuzzy_modes(make_3mf):
     assert cfg_f["fuzzy_skin_thickness"] == "0.15"
     assert cfg_f["fuzzy_skin_point_distance"] == "0.3"
     assert cfg_f["seam_position"] == "back"
+
+
+def test_orca_ultra_wiki_best_practices(make_3mf):
+    src = make_3mf(overrides={
+        "wall_loops": "2",
+        "overhang_2_4_speed": ["80"],
+        "overhang_3_4_speed": ["20"],  # already slower than 30 -> keep 20
+        "overhang_4_4_speed": ["40"],
+    })
+    res = process_file(src, orca_ultra=True)
+    cfg = settings_of(res.output)
+    assert cfg["wall_loops"] == "3"
+    assert cfg["wall_sequence"] == "inner-outer-inner wall"
+    assert cfg["precise_outer_wall"] == "1"
+    assert cfg["wipe_before_external_loop"] == "1"
+    assert cfg["small_area_infill_flow_compensation"] == "1"
+    assert cfg["seam_slope_type"] == "contour"
+    assert cfg["seam_slope_conditional"] == "1"
+    assert cfg["detect_overhang_wall"] == "1"
+    assert cfg["enable_overhang_speed"] == ["1"]
+    assert cfg["overhang_2_4_speed"] == ["50"]
+    assert cfg["overhang_3_4_speed"] == ["20"]
+    assert cfg["overhang_4_4_speed"] == ["15"]
+
+    synced = set(cfg["different_settings_to_system"][0].split(";"))
+    for key in (
+        "wall_sequence",
+        "precise_outer_wall",
+        "wipe_before_external_loop",
+        "small_area_infill_flow_compensation",
+        "seam_slope_type",
+        "detect_overhang_wall",
+    ):
+        assert key in synced
+
+    assert main([str(src), "--orca-ultra", "--dry-run"]) == 0
+
