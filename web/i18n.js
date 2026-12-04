@@ -435,6 +435,7 @@ export const TRANSLATIONS = {
     preflightReady: "Pronto para imprimir",
     preflightCaution: "Atenção antes de fatiar",
     preflightAction: "Risco crítico detectado",
+    optEasySupports: "Suportes Easy-Peel (destacam fácil com a mão)",
   },
   en: {
     pageTitle: "Sala de Máquinas 3D — Bambu 3MF Optimizer",
@@ -866,6 +867,7 @@ export const TRANSLATIONS = {
     preflightReady: "Ready to print",
     preflightCaution: "Review before slicing",
     preflightAction: "Critical issue detected",
+    optEasySupports: "Easy-Peel Supports (pop off cleanly by hand)",
   },
 };
 

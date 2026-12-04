@@ -559,3 +559,26 @@ def test_preflight_audit_scoring_and_blind_spots(make_3mf):
     assert "nozzle_temp" in check_ids
 
 
+def test_easy_supports_pop_off_clearance(make_3mf):
+    src = make_3mf(overrides={"enable_support": "1", "layer_height": "0.2"})
+    # Default mode always sets zero-downside easy-release keys
+    res_std = process_file(src)
+    cfg_std = settings_of(res_std.output)
+    assert cfg_std["support_interface_pattern"] == "rectilinear"
+    assert cfg_std["support_remove_small_overhang"] == "1"
+    assert cfg_std["support_top_z_distance"] == "0.2"
+    assert cfg_std["support_bottom_z_distance"] == "0.2"
+
+    # Easy-Peel mode adds +0.02mm Z-gap, 0.25mm interface spacing, 0.45mm XY distance
+    res_easy = process_file(src, easy_supports=True)
+    cfg_easy = settings_of(res_easy.output)
+    assert cfg_easy["support_interface_pattern"] == "rectilinear"
+    assert cfg_easy["support_remove_small_overhang"] == "1"
+    assert cfg_easy["support_interface_spacing"] == "0.25"
+    assert cfg_easy["support_object_xy_distance"] == "0.45"
+    assert cfg_easy["support_top_z_distance"] == "0.22"
+    assert cfg_easy["support_bottom_z_distance"] == "0.22"
+    assert main([str(src), "--easy-supports", "--dry-run"]) == 0
+
+
+
