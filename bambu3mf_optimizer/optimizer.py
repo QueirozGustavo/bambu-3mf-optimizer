@@ -174,6 +174,7 @@ class Result:
     brim_advice: dict[str, Any] | None = None
     material_report: dict[str, Any] | None = None
     estimates: dict[str, Any] | None = None
+    preflight: dict[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -718,6 +719,185 @@ def validate(source: Path, output: Path, expected: dict) -> None:
             raise OptimizerError("Written project_settings.config does not match the optimised settings")
 
 
+# --------------------------------------------------------------------------- pre-flight audit
+
+
+def _printer_build_volume(printer: str) -> tuple[float, float, float]:
+    low = (printer or "").lower()
+    if "a1 mini" in low or "a1m" in low:
+        return (180.0, 180.0, 180.0)
+    if "h2d" in low:
+        return (350.0, 320.0, 325.0)
+    return (256.0, 256.0, 256.0)
+
+
+def preflight_audit(
+    cfg: dict,
+    insp: Inspection,
+    model: _ModelInfo,
+    geo: geometry.GeometryReport | None,
+    brim_advice: dict[str, Any] | None = None,
+    material_report: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run deep pre-flight checks on geometry, overrides, and slicer physics; return a 0-100 score."""
+    checks: list[dict[str, str]] = []
+    deductions = 0
+    bed_x, bed_y, bed_z = _printer_build_volume(insp.printer)
+    parts = list(geo.parts) if geo else []
+
+    # 1. Build volume overflow
+    overflow_parts = [
+        p for p in parts
+        if p.size_x > bed_x + 0.5 or p.size_y > bed_y + 0.5 or p.height > bed_z + 0.5
+    ]
+    if overflow_parts:
+        deductions += 25
+        desc = ", ".join(
+            f"{p.name} ({p.size_x:.0f}x{p.size_y:.0f}x{p.height:.0f} mm)"
+            for p in overflow_parts[:3]
+        )
+        checks.append({
+            "id": "build_volume",
+            "severity": "critical",
+            "title": f"Excede a mesa ({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm)",
+            "detail": f"{desc} — use a aba Dividir / Sem AMS para fatiar em partes.",
+        })
+    elif parts:
+        checks.append({
+            "id": "build_volume",
+            "severity": "ok",
+            "title": f"Cabe na mesa ({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm)",
+            "detail": "Todas as peças estão dentro do volume de impressão.",
+        })
+
+    # 2. Floating / hovering mesh (min_z > 0.25 mm)
+    floating = [p for p in parts if p.min_z > 0.25]
+    if floating:
+        deductions += 25
+        desc = ", ".join(f"{p.name} (Z={p.min_z:.2f} mm)" for p in floating[:3])
+        checks.append({
+            "id": "floating_part",
+            "severity": "critical",
+            "title": "Peça flutuando fora da mesa (Z > 0)",
+            "detail": f"{desc} — abaixe para Z = 0 no Bambu Studio para evitar espaguete na 1ª camada.",
+        })
+    elif parts:
+        checks.append({
+            "id": "floating_part",
+            "severity": "ok",
+            "title": "Apoiada na mesa (Z = 0)",
+            "detail": "Nenhuma peça flutuando detectada.",
+        })
+
+    # 3. Steep unsupported overhangs (>50° with enable_support=0)
+    steep = [p for p in parts if p.steep_overhang_pct >= 6.0]
+    if steep and not insp.support_enabled:
+        deductions += 15
+        worst = max(steep, key=lambda p: p.steep_overhang_pct)
+        checks.append({
+            "id": "unsupported_overhangs",
+            "severity": "warning",
+            "title": f"Overhangs íngremes sem suporte ({worst.steep_overhang_pct:.1f}%)",
+            "detail": f"{worst.name} tem áreas >50° no ar com suportes desligados — ative suportes árvore ou rotacione.",
+        })
+
+    # 4. Object-level override conflicts in model_settings.config
+    conflicts = []
+    for obj_name, key, val in model.overrides:
+        proj_val = _first(cfg.get(key))
+        if proj_val is not None and str(val) != str(proj_val):
+            conflicts.append(f"{obj_name}: {key}={val} (projeto={proj_val})")
+    if conflicts:
+        deductions += 10
+        checks.append({
+            "id": "object_overrides",
+            "severity": "warning",
+            "title": f"{len(conflicts)} override(s) por objeto em model_settings.config",
+            "detail": "; ".join(conflicts[:4]),
+        })
+
+    # 5. Layer height vs. nozzle diameter (OrcaSlicer Wiki: max 75% of nozzle)
+    nozzle_d = _num(cfg.get("nozzle_diameter"), 0.4) or 0.4
+    max_lh = round(nozzle_d * 0.75, 3)
+    if insp.layer_height > max_lh + 1e-6:
+        deductions += 20
+        checks.append({
+            "id": "layer_nozzle_ratio",
+            "severity": "critical",
+            "title": f"Altura de camada ({insp.layer_height:g} mm) > 75% do bico ({nozzle_d:g} mm)",
+            "detail": f"Máximo seguro é {max_lh:g} mm para boa adesão entre camadas (OrcaSlicer Wiki).",
+        })
+
+    # 6. First-layer speed & nozzle temperature guardrails
+    init_spd = max(_nums(cfg.get("initial_layer_speed")) or [0.0])
+    if init_spd > 55.0:
+        deductions += 8
+        checks.append({
+            "id": "initial_layer_speed",
+            "severity": "warning",
+            "title": f"Velocidade da 1ª camada alta ({init_spd:g} mm/s)",
+            "detail": "Acima de 55 mm/s pode prejudicar a adesão inicial na placa texturizada PEI.",
+        })
+
+    temps = _nums(cfg.get("nozzle_temperature"))
+    if temps:
+        t_val = temps[0]
+        if insp.material == "PLA" and (t_val < 190.0 or t_val > 235.0):
+            deductions += 10
+            checks.append({
+                "id": "nozzle_temp",
+                "severity": "warning",
+                "title": f"Temperatura de bico fora da faixa PLA ({t_val:g} °C)",
+                "detail": "Faixa segura recomendada para PLA: 190–235 °C.",
+            })
+        elif insp.material == "PETG" and (t_val < 225.0 or t_val > 265.0):
+            deductions += 10
+            checks.append({
+                "id": "nozzle_temp",
+                "severity": "warning",
+                "title": f"Temperatura de bico fora da faixa PETG ({t_val:g} °C)",
+                "detail": "Faixa segura recomendada para PETG: 225–265 °C.",
+            })
+
+    # 7. Tall-part brim & AMS material compatibility rollup
+    if brim_advice and brim_advice.get("needed") and not brim_advice.get("applied"):
+        deductions += 10
+        checks.append({
+            "id": "tall_brim",
+            "severity": "warning",
+            "title": "Peça alta sem brim externo",
+            "detail": f"Ative Auto-brim ({brim_advice.get('recommended_width', 6):g} mm) para estabilidade na mesa móvel A1.",
+        })
+
+    if material_report and material_report.get("status") in ("incompatible", "error"):
+        deductions += 20
+        checks.append({
+            "id": "ams_materials",
+            "severity": "critical",
+            "title": "Materiais incompatíveis no mesmo AMS",
+            "detail": material_report.get("summary") or "Verifique a aba Tempo & Bico → Materiais AMS.",
+        })
+
+    score = max(0, min(100, 100 - deductions))
+    critical_count = sum(1 for c in checks if c["severity"] == "critical")
+    warning_count = sum(1 for c in checks if c["severity"] == "warning")
+    if critical_count > 0 or score < 60:
+        status = "action_needed"
+    elif warning_count > 0 or score < 85:
+        status = "caution"
+    else:
+        status = "ready"
+
+    return {
+        "score": score,
+        "status": status,
+        "critical_count": critical_count,
+        "warning_count": warning_count,
+        "bed_volume": [bed_x, bed_y, bed_z],
+        "checks": checks,
+    }
+
+
 # --------------------------------------------------------------------------- entry point
 
 
@@ -925,6 +1105,15 @@ def process_file(
             "note": "Rough geometric estimate (±25%); re-slice in Bambu Studio for exact time.",
         }
 
+    preflight = preflight_audit(
+        cfg=cfg,
+        insp=insp,
+        model=model,
+        geo=geo,
+        brim_advice=brim_advice,
+        material_report=material_report,
+    )
+
     result = Result(
         source=source,
         output=None,
@@ -939,6 +1128,7 @@ def process_file(
         brim_advice=brim_advice,
         material_report=material_report,
         estimates=estimates,
+        preflight=preflight,
     )
     if dry_run:
         return result
