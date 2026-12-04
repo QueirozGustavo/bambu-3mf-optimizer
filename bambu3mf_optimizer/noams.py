@@ -1086,3 +1086,398 @@ def render_slice_preview_png(
         "stair_step_pct": stair_pct,
         "overhang_pct": overhang_pct,
     }
+
+# ---------------------------------------------------------------------------
+# Planar Mesh Cutter: Slice any .3mf into N printable parts along Z / X / Y
+# ---------------------------------------------------------------------------
+
+
+def _clip_poly_plane(
+    poly: list[tuple[float, float, float]],
+    axis_idx: int,
+    plane_val: float,
+    keep_above: bool,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """Clip a convex polygon against `coord >= plane_val` (keep_above) or `<= plane_val`.
+
+    Returns ``(clipped_poly, plane_points)`` where ``plane_points`` are vertices
+    lying directly on the cut plane (used for capping).
+    """
+    if not poly:
+        return [], []
+    eps = 1e-6
+
+    def inside(p: tuple[float, float, float]) -> bool:
+        return (p[axis_idx] >= plane_val - eps) if keep_above else (p[axis_idx] <= plane_val + eps)
+
+    def intersect(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+        da = a[axis_idx] - plane_val
+        db = b[axis_idx] - plane_val
+        denom = da - db
+        t = (da / denom) if abs(denom) > 1e-12 else 0.5
+        t = max(0.0, min(1.0, t))
+        return (
+            a[0] + t * (b[0] - a[0]),
+            a[1] + t * (b[1] - a[1]),
+            a[2] + t * (b[2] - a[2]),
+        )
+
+    out: list[tuple[float, float, float]] = []
+    on_plane: list[tuple[float, float, float]] = []
+    n = len(poly)
+    for i in range(n):
+        cur = poly[i]
+        nxt = poly[(i + 1) % n]
+        c_in = inside(cur)
+        n_in = inside(nxt)
+        if c_in:
+            out.append(cur)
+            if abs(cur[axis_idx] - plane_val) <= 1e-4:
+                on_plane.append(cur)
+            if not n_in:
+                ip = intersect(cur, nxt)
+                out.append(ip)
+                on_plane.append(ip)
+        elif n_in:
+            ip = intersect(cur, nxt)
+            out.append(ip)
+            on_plane.append(ip)
+
+    return out, on_plane
+
+
+def _cap_cut_segments(
+    segments: list[tuple[tuple[float, float, float], tuple[float, float, float]]],
+    axis_idx: int,
+    plane_val: float,
+    outward_positive: bool,
+) -> list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]]:
+    """Generate flat cap triangles closing a planar cut cross-section."""
+    if not segments:
+        return []
+    sx = sy = sz = 0.0
+    cnt = 0
+    for a, b in segments:
+        sx += a[0] + b[0]
+        sy += a[1] + b[1]
+        sz += a[2] + b[2]
+        cnt += 2
+    cx, cy, cz = sx / cnt, sy / cnt, sz / cnt
+    if axis_idx == 0:
+        center = (plane_val, cy, cz)
+    elif axis_idx == 1:
+        center = (cx, plane_val, cz)
+    else:
+        center = (cx, cy, plane_val)
+
+    caps = []
+    target_sign = 1.0 if outward_positive else -1.0
+    for a, b in segments:
+        if math.dist(a, b) < 1e-5:
+            continue
+        ux, uy, uz = a[0] - center[0], a[1] - center[1], a[2] - center[2]
+        vx, vy, vz = b[0] - center[0], b[1] - center[1], b[2] - center[2]
+        nvec = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+        if abs(nvec[axis_idx]) < 1e-8:
+            continue
+        if (nvec[axis_idx] > 0.0) == (target_sign > 0.0):
+            caps.append((center, a, b))
+        else:
+            caps.append((center, b, a))
+    return caps
+
+
+def _build_single_mesh_model_xml(
+    tris: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]],
+    part_name: str,
+) -> bytes:
+    """Serialize world-space triangles into a clean 3MF `3D/3dmodel.model` XML."""
+    vert_map: dict[tuple[float, float, float], int] = {}
+    verts: list[tuple[float, float, float]] = []
+    tri_indices: list[tuple[int, int, int]] = []
+
+    def vid(p: tuple[float, float, float]) -> int:
+        key = (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+        idx = vert_map.get(key)
+        if idx is None:
+            idx = len(verts)
+            vert_map[key] = idx
+            verts.append(key)
+        return idx
+
+    for a, b, c in tris:
+        i0, i1, i2 = vid(a), vid(b), vid(c)
+        if i0 != i1 and i1 != i2 and i2 != i0:
+            tri_indices.append((i0, i1, i2))
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+        "  <resources>",
+        f'    <object id="1" name="{part_name}" type="model">',
+        "      <mesh>",
+        "        <vertices>",
+    ]
+    for x, y, z in verts:
+        lines.append(f'          <vertex x="{x:g}" y="{y:g}" z="{z:g}"/>')
+    lines.append("        </vertices>")
+    lines.append("        <triangles>")
+    for i0, i1, i2 in tri_indices:
+        lines.append(f'          <triangle v1="{i0}" v2="{i1}" v3="{i2}"/>')
+    lines.extend([
+        "        </triangles>",
+        "      </mesh>",
+        "    </object>",
+        "  </resources>",
+        "  <build>",
+        '    <item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>',
+        "  </build>",
+        "</model>",
+    ])
+    return "\n".join(lines).encode("utf-8")
+
+
+def cut_into_multiparts(
+    source_bytes: bytes,
+    parts_count: int = 2,
+    axis: str = "z",
+    source_filename: str = "model.3mf",
+    no_ams: bool = False,
+) -> list[dict[str, Any]]:
+    """Slice any Bambu Studio ``.3mf`` into ``parts_count`` printable parts along Z, X, or Y.
+
+    Clips every triangle cleanly against the cut planes, caps each cut face flat,
+    grounds every resulting piece to ``Z = 0``, packages valid ``.3mf`` archives,
+    and renders a 3D isometric preview PNG for every piece.
+    """
+    n_parts = max(2, min(6, int(parts_count or 2)))
+    axis_clean = str(axis or "z").strip().lower()
+    if axis_clean not in ("x", "y", "z"):
+        axis_clean = "z"
+    axis_idx = {"x": 0, "y": 1, "z": 2}[axis_clean]
+
+    stem = Path(source_filename).stem
+    if stem.lower().endswith("_optimized"):
+        stem = stem[:-10]
+
+    with zipfile.ZipFile(io.BytesIO(source_bytes)) as zin:
+        names = set(zin.namelist())
+        if PROJECT_SETTINGS not in names or ROOT_MODEL not in names:
+            return []
+        cfg = json.loads(zin.read(PROJECT_SETTINGS).decode("utf-8-sig"))
+        fc_list = _as_list(cfg.get("filament_colour"))
+        first_hex = _norm_hex(fc_list[0]) if fc_list else None
+        ft_list = _as_list(cfg.get("filament_type"))
+        first_mat = str(ft_list[0]) if ft_list else "PLA"
+
+        # Parse all printable build meshes into world-space triangles
+        cache: dict[str, dict[str, dict[str, Any]]] = {}
+
+        def get_objs(path: str) -> dict[str, dict[str, Any]]:
+            norm = path.lstrip("/")
+            if norm in cache:
+                return cache[norm]
+            objs: dict[str, dict[str, Any]] = {}
+            if norm not in names:
+                cache[norm] = objs
+                return objs
+            cur = None
+            with zin.open(norm) as fh:
+                for event, elem in ET.iterparse(fh, events=("start", "end")):
+                    tag = elem.tag.rsplit("}", 1)[-1]
+                    if event == "start" and tag == "object":
+                        cur = {"id": elem.get("id", ""), "verts": [], "tris": [], "comps": []}
+                        continue
+                    if event != "end":
+                        continue
+                    if tag == "vertex" and cur is not None:
+                        cur["verts"].append((
+                            float(elem.get("x", 0)),
+                            float(elem.get("y", 0)),
+                            float(elem.get("z", 0)),
+                        ))
+                    elif tag == "triangle" and cur is not None:
+                        try:
+                            cur["tris"].append((
+                                int(elem.get("v1", 0)),
+                                int(elem.get("v2", 0)),
+                                int(elem.get("v3", 0)),
+                            ))
+                        except ValueError:
+                            pass
+                    elif tag == "component" and cur is not None:
+                        cpath = elem.get(f"{{{geometry.PROD_NS}}}path") or norm
+                        cur["comps"].append((
+                            cpath.lstrip("/"),
+                            elem.get("objectid", ""),
+                            geometry.parse_transform(elem.get("transform")),
+                        ))
+                    elif tag == "object" and cur is not None:
+                        objs[cur["id"]] = cur
+                        cur = None
+                    elif tag in ("vertices", "triangles"):
+                        elem.clear()
+            cache[norm] = objs
+            return objs
+
+        build_items: list[tuple[str, geometry.Transform]] = []
+        with zin.open(ROOT_MODEL) as fh:
+            for _, elem in ET.iterparse(fh, events=("end",)):
+                if elem.tag.rsplit("}", 1)[-1] == "item" and elem.get("printable", "1") != "0":
+                    build_items.append((
+                        elem.get("objectid", ""),
+                        geometry.parse_transform(elem.get("transform")),
+                    ))
+
+        def walk(mpath: str, oid: str, tf: geometry.Transform, depth: int = 0):
+            obj = get_objs(mpath).get(oid)
+            if not obj or depth > 16:
+                return
+            if obj["verts"]:
+                yield obj, tf
+            for cpath, cid, ctf in obj["comps"]:
+                yield from walk(cpath, cid, geometry.compose(ctf, tf), depth + 1)
+
+        all_tris: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]] = []
+        lo = math.inf
+        hi = -math.inf
+
+        for oid, tf in build_items:
+            for obj, mtf in walk(ROOT_MODEL, oid, tf):
+                wverts = [
+                    (
+                        x * mtf[0] + y * mtf[3] + z * mtf[6] + mtf[9],
+                        x * mtf[1] + y * mtf[4] + z * mtf[7] + mtf[10],
+                        x * mtf[2] + y * mtf[5] + z * mtf[8] + mtf[11],
+                    )
+                    for x, y, z in obj["verts"]
+                ]
+                for wv in wverts:
+                    cval = wv[axis_idx]
+                    if cval < lo:
+                        lo = cval
+                    if cval > hi:
+                        hi = cval
+                n_v = len(wverts)
+                for v1, v2, v3 in obj["tris"]:
+                    if v1 < n_v and v2 < n_v and v3 < n_v:
+                        all_tris.append((wverts[v1], wverts[v2], wverts[v3]))
+
+        if not all_tris or hi - lo < 0.2:
+            return []
+
+        # Keep metadata/rels/content-types from source, dropping nested 3D/Objects/*.model
+        base_entries = [
+            (info, zin.read(info.filename) if not info.is_dir() else b"")
+            for info in zin.infolist()
+            if not (info.filename.startswith("3D/Objects/") and info.filename.endswith(".model"))
+        ]
+
+    final_cfg = _collapse_cfg_to_single_slot(cfg, slot=1) if no_ams else cfg
+    cfg_bytes = json.dumps(final_cfg, indent=4, ensure_ascii=False).encode("utf-8")
+
+    step = (hi - lo) / n_parts
+    outputs: list[dict[str, Any]] = []
+
+    for part_idx in range(n_parts):
+        cut_lo = lo + part_idx * step
+        cut_hi = hi if part_idx == n_parts - 1 else lo + (part_idx + 1) * step
+
+        slice_tris = []
+        lo_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+        hi_segs: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+
+        for a, b, c in all_tris:
+            tmin = min(a[axis_idx], b[axis_idx], c[axis_idx])
+            tmax = max(a[axis_idx], b[axis_idx], c[axis_idx])
+            if tmax < cut_lo - 1e-5 or tmin > cut_hi + 1e-5:
+                continue
+
+            poly = [a, b, c]
+            if part_idx > 0 and tmin < cut_lo - 1e-5:
+                poly, pts_lo = _clip_poly_plane(poly, axis_idx, cut_lo, keep_above=True)
+                if len(pts_lo) >= 2:
+                    lo_segs.append((pts_lo[0], pts_lo[-1]))
+            if not poly:
+                continue
+            if part_idx < n_parts - 1 and tmax > cut_hi + 1e-5:
+                poly, pts_hi = _clip_poly_plane(poly, axis_idx, cut_hi, keep_above=False)
+                if len(pts_hi) >= 2:
+                    hi_segs.append((pts_hi[0], pts_hi[-1]))
+            if len(poly) >= 3:
+                for k in range(1, len(poly) - 1):
+                    slice_tris.append((poly[0], poly[k], poly[k + 1]))
+
+        if not slice_tris:
+            continue
+
+        # Cap cut planes flat so each piece is closed & printable
+        if part_idx > 0 and lo_segs:
+            slice_tris.extend(_cap_cut_segments(lo_segs, axis_idx, cut_lo, outward_positive=False))
+        if part_idx < n_parts - 1 and hi_segs:
+            slice_tris.extend(_cap_cut_segments(hi_segs, axis_idx, cut_hi, outward_positive=True))
+
+        # Ground this slice to Z = 0
+        zmin_slice = min(min(t[0][2], t[1][2], t[2][2]) for t in slice_tris)
+        if abs(zmin_slice) > 1e-5:
+            slice_tris = [
+                (
+                    (a[0], a[1], a[2] - zmin_slice),
+                    (b[0], b[1], b[2] - zmin_slice),
+                    (c[0], c[1], c[2] - zmin_slice),
+                )
+                for a, b, c in slice_tris
+            ]
+
+        part_label = f"{stem}_parte{part_idx + 1}_{axis_clean.upper()}"
+        out_name = f"{part_label}.3mf"
+        model_xml = _build_single_mesh_model_xml(slice_tris, part_label)
+        ms_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            "<config>\n"
+            '  <object id="1">\n'
+            f'    <metadata key="name" value="{part_label}"/>\n'
+            '    <metadata key="extruder" value="1"/>\n'
+            "  </object>\n"
+            "</config>\n"
+        ).encode("utf-8")
+
+        buf = io.BytesIO()
+        has_ms = False
+        with zipfile.ZipFile(buf, "w") as zout:
+            for info, raw in base_entries:
+                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                zi.compress_type = info.compress_type
+                zi.external_attr = info.external_attr
+                zi.create_system = info.create_system
+                zi.comment = info.comment
+                if info.is_dir():
+                    zout.writestr(zi, b"")
+                    continue
+                if info.filename == PROJECT_SETTINGS:
+                    zout.writestr(zi, cfg_bytes)
+                elif info.filename == ROOT_MODEL:
+                    zout.writestr(zi, model_xml)
+                elif info.filename == MODEL_SETTINGS:
+                    has_ms = True
+                    zout.writestr(zi, ms_xml)
+                else:
+                    zout.writestr(zi, raw)
+            if not has_ms:
+                zout.writestr(MODEL_SETTINGS, ms_xml)
+
+        out_bytes = buf.getvalue()
+        preview_png, dims = render_split_preview_png(out_bytes, hex_color=first_hex)
+        outputs.append({
+            "part_index": part_idx + 1,
+            "total_parts": n_parts,
+            "axis": axis_clean.upper(),
+            "color": first_hex,
+            "material": first_mat,
+            "filename": out_name,
+            "dims": dims,
+            "preview_png": preview_png,
+            "bytes": out_bytes,
+        })
+
+    return outputs

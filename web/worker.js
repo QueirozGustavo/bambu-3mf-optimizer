@@ -1396,6 +1396,33 @@ def noams_split_bytes(filename: str, data):
     return json.dumps({"status": "ok", "files": files})
 
 
+def noams_cut_bytes(filename: str, data, parts_count: int = 2, axis: str = "z", no_ams: bool = False):
+    safe_name = Path(filename).name or "project.3mf"
+    items = noams.cut_into_multiparts(
+        bytes(data),
+        parts_count=int(parts_count or 2),
+        axis=str(axis or "z"),
+        source_filename=safe_name,
+        no_ams=bool(no_ams),
+    )
+    files = []
+    for item in items:
+        preview_b64 = base64.b64encode(item["preview_png"]).decode("ascii") if item.get("preview_png") else ""
+        files.append({
+            "part_index": item["part_index"],
+            "total_parts": item["total_parts"],
+            "axis": item["axis"],
+            "color": item["color"],
+            "material": item["material"],
+            "filename": item["filename"],
+            "dims": item.get("dims"),
+            "preview_data_url": ("data:image/png;base64," + preview_b64) if preview_b64 else "",
+            "size": len(item["bytes"]),
+            "b64": base64.b64encode(item["bytes"]).decode("ascii"),
+        })
+    return json.dumps({"status": "ok", "files": files})
+
+
 def _make_sample_plate_png(size: int = 240) -> bytes:
     """Render a clean isometric build plate + tower preview PNG using stdlib only."""
     w = h = size
@@ -1782,6 +1809,30 @@ self.addEventListener("message", async (event) => {
       const pyodide = await ensurePyodide();
       const fn = pyodide.globals.get("noams_split_bytes");
       const jsonText = fn(filename, new Uint8Array(buffer));
+      fn.destroy();
+      self.postMessage({ type: "result", id, payload: JSON.parse(jsonText), buffer: null });
+    } catch (err) {
+      self.postMessage({
+        type: "result",
+        id,
+        payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return;
+  }
+
+  if (msg.type === "noams_cut") {
+    const { id, filename, buffer, partsCount, axis, noAms } = msg;
+    try {
+      const pyodide = await ensurePyodide();
+      const fn = pyodide.globals.get("noams_cut_bytes");
+      const jsonText = fn(
+        filename,
+        new Uint8Array(buffer),
+        Number(partsCount || 2),
+        String(axis || "z"),
+        Boolean(noAms)
+      );
       fn.destroy();
       self.postMessage({ type: "result", id, payload: JSON.parse(jsonText), buffer: null });
     } catch (err) {

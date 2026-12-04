@@ -1006,9 +1006,9 @@ function renderResultCard(payload, outBuffer, record = true) {
     card.append(buildMaterialPanel(matRep));
   }
 
-  // No-AMS Converter & Color Splitter
-  if (payload.noams && payload.noams.is_multicolor && outBuffer) {
-    card.append(buildNoAmsPanel(payload.noams, outBuffer, payload.filename || displayName, filaments));
+  // Always-visible Multipart Slicer (Cut into N Parts) & No-AMS Panel
+  if (outBuffer) {
+    card.append(buildNoAmsPanel(payload.noams || {}, outBuffer, payload.filename || displayName, filaments));
   }
 
   // Geometry & Nozzle Advisor
@@ -1326,11 +1326,11 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename, filaments = []) {
   const panel = el("div", "noams-panel");
   const head = el("div", "panel-head-row");
   const titleWrap = el("span", "panel-head-title");
-  titleWrap.append(el("span", "", t("noamsTitle")));
+  titleWrap.append(el("span", "", t("cutTitle")));
 
   const groups = noamsInfo.color_groups || [];
   const swaps = noamsInfo.layer_swaps || [];
-  let badgeText = t("noamsSingleBadge");
+  let badgeText = t("cutBadge");
   if (noamsInfo.can_split_parts) {
     badgeText = t("noamsSplitBadge", { n: groups.length });
   } else if (swaps.length > 0) {
@@ -1339,9 +1339,7 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename, filaments = []) {
   head.append(titleWrap, el("span", "status-tag status-tag--ok", badgeText));
   panel.append(head);
 
-  panel.append(
-    el("p", "noams-desc", noamsInfo.can_split_parts ? t("noamsSplitDesc") : t("noamsPaintedDesc"))
-  );
+  panel.append(el("p", "noams-desc", t("cutDesc")));
 
   function makeGuideBox(steps) {
     const box = el("div", "noams-guide-box");
@@ -1354,9 +1352,152 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename, filaments = []) {
     return box;
   }
 
+  // Always-visible Section 1: Planar Cut into N Parts (Z / X / Y)
+  const cutRow = el("div", "noams-actions");
+  const axisLabel = el("label", "paint-select-group");
+  axisLabel.append(el("span", "", t("cutAxis")));
+  const axisSel = document.createElement("select");
+  axisSel.className = "axis-select";
+  for (const [val, labelKey] of [
+    ["z", "cutAxisZ"],
+    ["x", "cutAxisX"],
+    ["y", "cutAxisY"],
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = t(labelKey);
+    axisSel.append(opt);
+  }
+  axisLabel.append(axisSel);
+
+  const countLabel = el("label", "paint-select-group");
+  countLabel.append(el("span", "", t("cutParts")));
+  const countSel = document.createElement("select");
+  countSel.className = "axis-select";
+  for (const n of [2, 3, 4, 5, 6]) {
+    const opt = document.createElement("option");
+    opt.value = String(n);
+    opt.textContent = `${n}`;
+    countSel.append(opt);
+  }
+  countLabel.append(countSel);
+
+  const noAmsCheckLabel = el("label", "option-toggle");
+  const noAmsCb = document.createElement("input");
+  noAmsCb.type = "checkbox";
+  noAmsCb.checked = Boolean(noamsInfo.is_multicolor);
+  noAmsCheckLabel.append(noAmsCb, el("span", "", t("cutRemoveAms")));
+
+  const cutBtn = el("button", "btn btn-primary btn-sm", t("cutBtn", { n: 2 }));
+  cutBtn.type = "button";
+  countSel.addEventListener("change", () => {
+    cutBtn.textContent = t("cutBtn", { n: countSel.value });
+  });
+
+  cutRow.append(axisLabel, countLabel, noAmsCheckLabel, cutBtn);
+  panel.append(cutRow);
+
   const actionsRow = el("div", "noams-actions");
   const filesOut = el("div", "noams-files-list");
   filesOut.hidden = true;
+
+  cutBtn.addEventListener("click", async () => {
+    cutBtn.disabled = true;
+    const origText = cutBtn.textContent;
+    cutBtn.textContent = t("noamsWorking");
+    try {
+      const nParts = Number(countSel.value) || 2;
+      const ax = axisSel.value || "z";
+      const copy = sourceBuf.slice(0);
+      const { payload } = await sendJob(
+        {
+          type: "noams_cut",
+          filename,
+          buffer: copy,
+          partsCount: nParts,
+          axis: ax,
+          noAms: noAmsCb.checked,
+        },
+        [copy]
+      );
+      if (payload && payload.status === "ok" && Array.isArray(payload.files) && payload.files.length > 0) {
+        filesOut.replaceChildren();
+        filesOut.append(
+          makeGuideBox([
+            t("cutGuide1", { n: payload.files.length, ax: ax.toUpperCase() }),
+            t("cutGuide2"),
+            t("cutGuide3"),
+          ])
+        );
+        const builtUrls = [];
+        const cardsGrid = el("div", "noams-cards-grid");
+        for (const f of payload.files) {
+          const bytes = b64ToUint8(f.b64);
+          const url = URL.createObjectURL(new Blob([bytes], { type: "model/3mf" }));
+          downloadables.push({ filename: f.filename, url });
+          builtUrls.push({ filename: f.filename, url });
+
+          const cardEl = el("div", "noams-split-card");
+          if (f.preview_data_url) {
+            const prevBtn = el("button", "noams-preview-btn");
+            prevBtn.type = "button";
+            prevBtn.title = f.filename;
+            const img = document.createElement("img");
+            img.src = f.preview_data_url;
+            img.alt = f.filename;
+            prevBtn.append(img);
+            prevBtn.addEventListener("click", () =>
+              openPreviewModal(
+                `${t("cutPartLabel", { i: f.part_index, n: f.total_parts, ax: f.axis })} · ${f.filename}`,
+                f.preview_data_url
+              )
+            );
+            cardEl.append(prevBtn);
+          }
+
+          const bodyEl = el("div", "noams-split-body");
+          const metaRow = el("div", "noams-file-info");
+          const dot = el("span", f.color ? "ams-dot" : "ams-dot ams-dot--unknown");
+          if (f.color) dot.style.backgroundColor = f.color;
+          metaRow.append(
+            dot,
+            el("span", "part-tag", t("cutPartLabel", { i: f.part_index, n: f.total_parts, ax: f.axis }))
+          );
+          const nameEl = el("div", "noams-file-name", f.filename);
+          nameEl.title = f.filename;
+          bodyEl.append(metaRow, nameEl);
+          if (f.dims && (f.dims.x || f.dims.y || f.dims.z)) {
+            bodyEl.append(el("div", "noams-dims", `${f.dims.x} × ${f.dims.y} × ${f.dims.z} mm`));
+          }
+          const dlBtn = el("button", "btn btn-secondary btn-sm noams-card-dl", t("btnDownload"));
+          dlBtn.type = "button";
+          dlBtn.addEventListener("click", () => triggerDownload(url, f.filename));
+          bodyEl.append(dlBtn);
+          cardEl.append(bodyEl);
+          cardsGrid.append(cardEl);
+        }
+        filesOut.append(cardsGrid);
+        if (builtUrls.length > 1) {
+          const allBtn = el(
+            "button",
+            "btn btn-primary btn-sm noams-dl-all",
+            t("cutDownloadAll", { n: builtUrls.length })
+          );
+          allBtn.type = "button";
+          allBtn.addEventListener("click", () => {
+            builtUrls.forEach((item, idx) => {
+              setTimeout(() => triggerDownload(item.url, item.filename), idx * 180);
+            });
+          });
+          filesOut.append(allBtn);
+        }
+        filesOut.hidden = false;
+      }
+    } finally {
+      cutBtn.disabled = false;
+      cutBtn.textContent = origText;
+    }
+  });
 
   if (noamsInfo.can_split_parts) {
     const splitBtn = el("button", "btn btn-primary btn-sm", t("noamsSplitBtn", { n: groups.length }));
@@ -1452,95 +1593,100 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename, filaments = []) {
     actionsRow.append(splitBtn);
   }
 
-  // Slot/color picker for 1-color No-AMS conversion
-  const slotChoices = filaments.length > 0 ? filaments : groups.map((g) => ({ slot: g.slot, type: g.material, color: g.color }));
-  let slotSelect = null;
-  if (slotChoices.length > 1) {
-    const slotLabel = el("label", "paint-select-group");
-    slotLabel.append(el("span", "", t("noamsPickColor")));
-    slotSelect = document.createElement("select");
-    slotSelect.className = "axis-select";
-    for (const f of slotChoices) {
-      const opt = document.createElement("option");
-      opt.value = String(f.slot);
-      opt.textContent = `#${f.slot} ${f.type || "PLA"}${f.color ? ` (${f.color})` : ""}`;
-      slotSelect.append(opt);
-    }
-    slotLabel.append(slotSelect);
-    actionsRow.append(slotLabel);
-  }
-
-  const singleBtn = el("button", "btn btn-secondary btn-sm", t("noamsSingleBtn"));
-  singleBtn.type = "button";
-  singleBtn.addEventListener("click", async () => {
-    singleBtn.disabled = true;
-    const origText = singleBtn.textContent;
-    singleBtn.textContent = t("noamsWorking");
-    try {
-      const chosenSlot = slotSelect ? Number(slotSelect.value) || 1 : 1;
-      const copy = sourceBuf.slice(0);
-      const { payload, buffer } = await sendJob(
-        { type: "noams_single", filename, buffer: copy, slot: chosenSlot },
-        [copy]
-      );
-      if (payload && payload.status === "ok" && buffer) {
-        const url = URL.createObjectURL(new Blob([buffer], { type: "model/3mf" }));
-        downloadables.push({ filename: payload.filename, url });
-
-        filesOut.replaceChildren();
-        const wrap = el("div", "noams-single-preview-wrap");
-
-        const cardEl = el("div", "noams-split-card");
-        if (payload.preview_data_url) {
-          const prevBtn = el("button", "noams-preview-btn");
-          prevBtn.type = "button";
-          prevBtn.title = payload.filename;
-          const img = document.createElement("img");
-          img.src = payload.preview_data_url;
-          img.alt = payload.filename;
-          prevBtn.append(img);
-          prevBtn.addEventListener("click", () =>
-            openPreviewModal(payload.filename, payload.preview_data_url)
-          );
-          cardEl.append(prevBtn);
-        }
-        const bodyEl = el("div", "noams-split-body");
-        const metaRow = el("div", "noams-file-info");
-        const dot = el("span", payload.color ? "ams-dot" : "ams-dot ams-dot--unknown");
-        if (payload.color) dot.style.backgroundColor = payload.color;
-        metaRow.append(
-          dot,
-          el("span", "part-tag", `1 cor · ${payload.material || "PLA"}`),
-          el("span", "part-tag", formatBytes(payload.size))
-        );
-        const nameEl = el("div", "noams-file-name", payload.filename);
-        nameEl.title = payload.filename;
-        bodyEl.append(metaRow, nameEl);
-        if (payload.dims && (payload.dims.x || payload.dims.y || payload.dims.z)) {
-          bodyEl.append(
-            el("div", "noams-dims", `${payload.dims.x} × ${payload.dims.y} × ${payload.dims.z} mm`)
-          );
-        }
-        const dlBtn = el("button", "btn btn-primary btn-sm noams-card-dl", t("btnDownload"));
-        dlBtn.type = "button";
-        dlBtn.addEventListener("click", () => triggerDownload(url, payload.filename));
-        bodyEl.append(dlBtn);
-        cardEl.append(bodyEl);
-
-        wrap.append(
-          cardEl,
-          makeGuideBox([t("noamsHowSingle1"), t("noamsHowSingle2"), t("noamsHowSingle3")])
-        );
-        filesOut.append(wrap);
-        filesOut.hidden = false;
+  if (noamsInfo.is_multicolor) {
+    // Slot/color picker for 1-color No-AMS conversion
+    const slotChoices = filaments.length > 0 ? filaments : groups.map((g) => ({ slot: g.slot, type: g.material, color: g.color }));
+    let slotSelect = null;
+    if (slotChoices.length > 1) {
+      const slotLabel = el("label", "paint-select-group");
+      slotLabel.append(el("span", "", t("noamsPickColor")));
+      slotSelect = document.createElement("select");
+      slotSelect.className = "axis-select";
+      for (const f of slotChoices) {
+        const opt = document.createElement("option");
+        opt.value = String(f.slot);
+        opt.textContent = `#${f.slot} ${f.type || "PLA"}${f.color ? ` (${f.color})` : ""}`;
+        slotSelect.append(opt);
       }
-    } finally {
-      singleBtn.disabled = false;
-      singleBtn.textContent = origText;
+      slotLabel.append(slotSelect);
+      actionsRow.append(slotLabel);
     }
-  });
-  actionsRow.append(singleBtn);
-  panel.append(actionsRow, filesOut);
+
+    const singleBtn = el("button", "btn btn-secondary btn-sm", t("noamsSingleBtn"));
+    singleBtn.type = "button";
+    singleBtn.addEventListener("click", async () => {
+      singleBtn.disabled = true;
+      const origText = singleBtn.textContent;
+      singleBtn.textContent = t("noamsWorking");
+      try {
+        const chosenSlot = slotSelect ? Number(slotSelect.value) || 1 : 1;
+        const copy = sourceBuf.slice(0);
+        const { payload, buffer } = await sendJob(
+          { type: "noams_single", filename, buffer: copy, slot: chosenSlot },
+          [copy]
+        );
+        if (payload && payload.status === "ok" && buffer) {
+          const url = URL.createObjectURL(new Blob([buffer], { type: "model/3mf" }));
+          downloadables.push({ filename: payload.filename, url });
+
+          filesOut.replaceChildren();
+          const wrap = el("div", "noams-single-preview-wrap");
+
+          const cardEl = el("div", "noams-split-card");
+          if (payload.preview_data_url) {
+            const prevBtn = el("button", "noams-preview-btn");
+            prevBtn.type = "button";
+            prevBtn.title = payload.filename;
+            const img = document.createElement("img");
+            img.src = payload.preview_data_url;
+            img.alt = payload.filename;
+            prevBtn.append(img);
+            prevBtn.addEventListener("click", () =>
+              openPreviewModal(payload.filename, payload.preview_data_url)
+            );
+            cardEl.append(prevBtn);
+          }
+          const bodyEl = el("div", "noams-split-body");
+          const metaRow = el("div", "noams-file-info");
+          const dot = el("span", payload.color ? "ams-dot" : "ams-dot ams-dot--unknown");
+          if (payload.color) dot.style.backgroundColor = payload.color;
+          metaRow.append(
+            dot,
+            el("span", "part-tag", `1 cor · ${payload.material || "PLA"}`),
+            el("span", "part-tag", formatBytes(payload.size))
+          );
+          const nameEl = el("div", "noams-file-name", payload.filename);
+          nameEl.title = payload.filename;
+          bodyEl.append(metaRow, nameEl);
+          if (payload.dims && (payload.dims.x || payload.dims.y || payload.dims.z)) {
+            bodyEl.append(
+              el("div", "noams-dims", `${payload.dims.x} × ${payload.dims.y} × ${payload.dims.z} mm`)
+            );
+          }
+          const dlBtn = el("button", "btn btn-primary btn-sm noams-card-dl", t("btnDownload"));
+          dlBtn.type = "button";
+          dlBtn.addEventListener("click", () => triggerDownload(url, payload.filename));
+          bodyEl.append(dlBtn);
+          cardEl.append(bodyEl);
+
+          wrap.append(
+            cardEl,
+            makeGuideBox([t("noamsHowSingle1"), t("noamsHowSingle2"), t("noamsHowSingle3")])
+          );
+          filesOut.append(wrap);
+          filesOut.hidden = false;
+        }
+      } finally {
+        singleBtn.disabled = false;
+        singleBtn.textContent = origText;
+      }
+    });
+    actionsRow.append(singleBtn);
+  }
+  if (actionsRow.children.length > 0) {
+    panel.append(actionsRow);
+  }
+  panel.append(filesOut);
 
   if (swaps.length > 0) {
     const swapsWrap = el("div", "noams-swaps-box");
