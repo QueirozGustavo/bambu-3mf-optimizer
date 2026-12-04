@@ -986,6 +986,9 @@ function renderResultCard(payload, outBuffer, record = true) {
 
   // Tab 1: Resumo (Brim, Warnings, Changes table, Diagnosed issues)
   const summaryPane = el("div", "card-tab-panel");
+  if (res.preflight) {
+    summaryPane.append(buildPreflightPanel(res.preflight));
+  }
   if (brim && (brim.needed || brim.applied)) {
     summaryPane.append(buildBrimPanel(brim));
   }
@@ -1137,6 +1140,49 @@ function renderResultCard(payload, outBuffer, record = true) {
   card.dataset.search = `${displayName} ${payload.filename || ""} ${insp.printer} ${insp.material} ${changes.map((c) => c.setting).join(" ")}`;
   resultsList.prepend(card);
   applyResultFilter();
+}
+
+function buildPreflightPanel(pf) {
+  const box = el("div", "preflight-bar");
+  const head = el("div", "preflight-head");
+  const scoreWrap = el("div", "preflight-score-wrap");
+
+  const tone =
+    pf.status === "action_needed"
+      ? "action"
+      : pf.status === "caution"
+      ? "caution"
+      : "ready";
+  const statusText =
+    pf.status === "action_needed"
+      ? t("preflightAction")
+      : pf.status === "caution"
+      ? t("preflightCaution")
+      : t("preflightReady");
+
+  scoreWrap.append(
+    el("span", `preflight-score-pill preflight-score-pill--${tone}`, `${pf.score}/100`),
+    el("span", "preflight-status-label", `${t("preflightTitle")} · ${statusText}`)
+  );
+  head.append(scoreWrap);
+  box.append(head);
+
+  const checks = pf.checks || [];
+  const flagged = checks.filter((c) => c.severity !== "ok");
+  const shown = flagged.length > 0 ? flagged : checks.slice(0, 2);
+  if (shown.length > 0) {
+    const ul = el("ul", "preflight-list");
+    for (const c of shown) {
+      const li = el("li", "preflight-item");
+      li.append(el("span", `preflight-dot preflight-dot--${c.severity || "ok"}`));
+      const txt = document.createElement("span");
+      txt.append(el("strong", "", `${c.title}: `), document.createTextNode(c.detail || ""));
+      li.append(txt);
+      ul.append(li);
+    }
+    box.append(ul);
+  }
+  return box;
 }
 
 function buildSlicePreviewPanel(sp, displayName) {

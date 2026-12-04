@@ -431,6 +431,10 @@ export const TRANSLATIONS = {
     navShortOrders: "Pedidos",
     navShortSpools: "Estoque",
     optOrcaUltra: "OrcaSlicer Ultra Finish (Scarf Seam + Inner/Outer/Inner + Precise Wall + Overhangs)",
+    preflightTitle: "Análise Pré-Impressão",
+    preflightReady: "Pronto para imprimir",
+    preflightCaution: "Atenção antes de fatiar",
+    preflightAction: "Risco crítico detectado",
   },
   en: {
     pageTitle: "Sala de Máquinas 3D — Bambu 3MF Optimizer",
@@ -858,6 +862,10 @@ export const TRANSLATIONS = {
     navShortOrders: "Orders",
     navShortSpools: "Spools",
     optOrcaUltra: "OrcaSlicer Ultra Finish (Scarf Seam + Inner/Outer/Inner + Precise Wall + Overhangs)",
+    preflightTitle: "Pre-Flight Check",
+    preflightReady: "Ready to print",
+    preflightCaution: "Review before slicing",
+    preflightAction: "Critical issue detected",
   },
 };
 

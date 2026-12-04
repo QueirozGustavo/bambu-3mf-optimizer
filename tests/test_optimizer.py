@@ -521,3 +521,41 @@ def test_orca_ultra_wiki_best_practices(make_3mf):
 
     assert main([str(src), "--orca-ultra", "--dry-run"]) == 0
 
+
+def test_preflight_audit_scoring_and_blind_spots(make_3mf):
+    # Healthy small part on A1 -> high score, status ready
+    good = make_3mf(
+        name="healthy.3mf",
+        overrides={"nozzle_diameter": ["0.4"], "layer_height": "0.2", "nozzle_temperature": ["215"]},
+        box=(40.0, 40.0, 20.0),
+    )
+    res_ok = process_file(good, dry_run=True)
+    assert res_ok.preflight is not None
+    assert res_ok.preflight["score"] >= 90
+    assert res_ok.preflight["status"] == "ready"
+
+    # Problematic part: exceeds A1 mini bed (180mm), layer height > 75% nozzle,
+    # initial layer speed too fast, PLA temp too high
+    bad = make_3mf(
+        name="risky.3mf",
+        overrides={
+            "printer_model": "Bambu Lab A1 mini",
+            "nozzle_diameter": ["0.4"],
+            "layer_height": "0.36",
+            "initial_layer_speed": ["80"],
+            "nozzle_temperature": ["255"],
+        },
+        box=(210.0, 40.0, 20.0),
+    )
+    res_bad = process_file(bad, dry_run=True)
+    pf = res_bad.preflight
+    assert pf is not None
+    assert pf["status"] == "action_needed"
+    assert pf["score"] < 60
+    check_ids = {c["id"] for c in pf["checks"]}
+    assert "build_volume" in check_ids
+    assert "layer_nozzle_ratio" in check_ids
+    assert "initial_layer_speed" in check_ids
+    assert "nozzle_temp" in check_ids
+
+
