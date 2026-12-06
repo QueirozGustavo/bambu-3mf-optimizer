@@ -95,6 +95,7 @@ def to_dict(result: Result) -> dict:
         "material_report": result.material_report,
         "estimates": result.estimates,
         "preflight": result.preflight,
+        "support_advice": result.support_advice,
     }
 
 

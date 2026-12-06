@@ -25,6 +25,7 @@ const optHideLines = document.getElementById("opt-hide-lines");
 const optOrcaUltra = document.getElementById("opt-orca-ultra");
 const optEasySupports = document.getElementById("opt-easy-supports");
 const optCrispText = document.getElementById("opt-crisp-text");
+const optAutoSupports = document.getElementById("opt-auto-supports");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
@@ -483,6 +484,7 @@ function currentOptions() {
     orcaUltra: Boolean(optOrcaUltra && optOrcaUltra.checked),
     easySupports: Boolean(optEasySupports && optEasySupports.checked),
     crispText: Boolean(optCrispText && optCrispText.checked),
+    autoSupports: Boolean(optAutoSupports && optAutoSupports.checked),
     profile: selectedProfile(),
   };
 }
@@ -991,7 +993,7 @@ function renderResultCard(payload, outBuffer, record = true) {
   // Tab 1: Resumo (Brim, Warnings, Changes table, Diagnosed issues)
   const summaryPane = el("div", "card-tab-panel");
   if (res.preflight) {
-    summaryPane.append(buildPreflightPanel(res.preflight));
+    summaryPane.append(buildPreflightPanel(res.preflight, res.support_advice));
   }
   if (brim && (brim.needed || brim.applied)) {
     summaryPane.append(buildBrimPanel(brim));
@@ -1146,7 +1148,7 @@ function renderResultCard(payload, outBuffer, record = true) {
   applyResultFilter();
 }
 
-function buildPreflightPanel(pf) {
+function buildPreflightPanel(pf, supportAdvice = null) {
   const box = el("div", "preflight-bar");
   const head = el("div", "preflight-head");
   const scoreWrap = el("div", "preflight-score-wrap");
@@ -1169,6 +1171,26 @@ function buildPreflightPanel(pf) {
     el("span", "preflight-status-label", `${t("preflightTitle")} · ${statusText}`)
   );
   head.append(scoreWrap);
+
+  if (supportAdvice && supportAdvice.verdict) {
+    const supTone =
+      supportAdvice.verdict === "needed"
+        ? supportAdvice.current_enabled
+          ? "ready"
+          : "action"
+        : supportAdvice.verdict === "optional"
+        ? "caution"
+        : "ready";
+    const supLabel =
+      supportAdvice.verdict === "needed"
+        ? t("supVerdictNeeded")
+        : supportAdvice.verdict === "optional"
+        ? t("supVerdictOptional")
+        : t("supVerdictNone");
+    const supPill = el("span", `preflight-score-pill preflight-score-pill--${supTone}`, supLabel);
+    supPill.title = supportAdvice.reason || "";
+    head.append(supPill);
+  }
   box.append(head);
 
   const checks = pf.checks || [];

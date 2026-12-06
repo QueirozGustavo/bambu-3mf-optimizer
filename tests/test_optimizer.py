@@ -618,5 +618,76 @@ def test_crisp_text_and_split_name_plaque(make_3mf):
     assert parts[1]["preview_png"].startswith(b"\x89PNG")
 
 
+def test_smart_support_analyzer_and_auto_supports(make_3mf):
+    # 1. Plain box has 0% steep overhangs -> verdict is "not_needed"
+    box_src = make_3mf(
+        name="simple_box.3mf",
+        overrides={"enable_support": "1"},
+        box=(30.0, 30.0, 20.0),
+    )
+    res_box = process_file(box_src, auto_supports=True)
+    assert res_box.support_advice is not None
+    assert res_box.support_advice["verdict"] == "not_needed"
+    assert res_box.support_advice["action"] == "disabled"
+    assert settings_of(res_box.output)["enable_support"] == "0"
+
+    # 2. Inverted frustum / overhanging mushroom cap -> verdict is "needed" -> auto_supports turns ON Easy-Peel tree supports
+    import zipfile
+    ovh_src = make_3mf(
+        name="overhang_cap.3mf",
+        overrides={"enable_support": "0"},
+        box=(10.0, 10.0, 10.0),
+    )
+    # Replace mesh with an inverted pyramid (wide flat top at Z=25, narrow base at Z=0, steep 65° overhang!)
+    # Plus a horizontal shelf at Z=15 sticking out 20mm (90° overhang!)
+    ovh_model = """<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="2" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="6" y="0" z="0"/><vertex x="6" y="6" z="0"/><vertex x="0" y="6" z="0"/>
+          <vertex x="-15" y="-15" z="12"/><vertex x="21" y="-15" z="12"/><vertex x="21" y="21" z="12"/><vertex x="-15" y="21" z="12"/>
+          <vertex x="-15" y="-15" z="18"/><vertex x="21" y="-15" z="18"/><vertex x="21" y="21" z="18"/><vertex x="-15" y="21" z="18"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="0" v2="1" v3="5"/><triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="1" v2="2" v3="6"/><triangle v1="1" v2="6" v3="5"/>
+          <triangle v1="2" v2="3" v3="7"/><triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="3" v2="0" v3="4"/><triangle v1="3" v2="4" v3="7"/>
+          <triangle v1="4" v2="5" v3="9"/><triangle v1="4" v2="9" v3="8"/>
+          <triangle v1="5" v2="6" v3="10"/><triangle v1="5" v2="10" v3="9"/>
+          <triangle v1="6" v2="7" v3="11"/><triangle v1="6" v2="11" v3="10"/>
+          <triangle v1="7" v2="4" v3="8"/><triangle v1="7" v2="8" v3="11"/>
+          <triangle v1="8" v2="9" v3="10"/><triangle v1="8" v2="10" v3="11"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="2"/></build>
+</model>
+"""
+    with zipfile.ZipFile(ovh_src, "r") as zin:
+        items = [(i, zin.read(i.filename)) for i in zin.infolist()]
+    with zipfile.ZipFile(ovh_src, "w") as zout:
+        for info, raw in items:
+            if info.filename == "3D/3dmodel.model":
+                zout.writestr(info, ovh_model.encode("utf-8"))
+            else:
+                zout.writestr(info, raw)
+
+    res_ovh = process_file(ovh_src, auto_supports=True, easy_supports=True)
+    assert res_ovh.support_advice is not None
+    assert res_ovh.support_advice["verdict"] == "needed"
+    assert res_ovh.support_advice["action"] == "enabled"
+    cfg_ovh = settings_of(res_ovh.output)
+    assert cfg_ovh["enable_support"] == "1"
+    assert cfg_ovh["support_type"] == "tree(auto)"
+    assert cfg_ovh["support_interface_pattern"] == "rectilinear"
+    assert main([str(ovh_src), "--auto-supports", "--dry-run"]) == 0
+
+
+
 
 

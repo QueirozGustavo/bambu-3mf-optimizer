@@ -40,6 +40,8 @@ class PartFootprint:
     surface_mm2: float = 0.0
     min_z: float = 0.0
     steep_overhang_pct: float = 0.0
+    steep_overhang_mm2: float = 0.0
+    floating_islands: int = 0
 
     @property
     def slenderness(self) -> float:
@@ -360,6 +362,7 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
     height = zmax - zmin
     sampled_area = 0.0
     steep_overhang_area = 0.0
+    island_bins: set[tuple[int, int, int]] = set()
 
     for obj, wverts, n_verts in world_meshes:
         for wx, wy, wz in wverts:
@@ -367,6 +370,8 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
                 bottom.add((round(wx, 2), round(wy, 2)))
 
         ts = obj.tri_sample
+        min_nbr_z: dict[int, float] = {}
+        down_verts: set[int] = set()
         for i in range(0, len(ts), 3):
             v1, v2, v3 = ts[i], ts[i + 1], ts[i + 2]
             if v1 >= n_verts or v2 >= n_verts or v3 >= n_verts:
@@ -379,6 +384,21 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
             if shortest > 1e-6:
                 min_edges.append(shortest)
 
+            # Track lowest neighbor Z for each vertex (to spot mid-air local minima / hanging tips)
+            z1, z2, z3 = a[2], b[2], c[2]
+            prev1 = min_nbr_z.get(v1, math.inf)
+            mn1 = z2 if z2 < z3 else z3
+            if mn1 < prev1:
+                min_nbr_z[v1] = mn1
+            prev2 = min_nbr_z.get(v2, math.inf)
+            mn2 = z1 if z1 < z3 else z3
+            if mn2 < prev2:
+                min_nbr_z[v2] = mn2
+            prev3 = min_nbr_z.get(v3, math.inf)
+            mn3 = z1 if z1 < z2 else z2
+            if mn3 < prev3:
+                min_nbr_z[v3] = mn3
+
             # Detect stepped horizontal plateaus near the top (embossed text / relief)
             # and steep unsupported overhangs (>50° from vertical, nz/mag < -0.766)
             e1x, e1y, e1z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
@@ -390,7 +410,7 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
             if mag > 1e-8:
                 tri_area = 0.5 * mag
                 sampled_area += tri_area
-                cz = (a[2] + b[2] + c[2]) / 3.0
+                cz = (z1 + z2 + z3) / 3.0
                 nz_unit = nz / mag
                 if nz_unit > 0.94:
                     if cz > zmin + 0.15 and cz >= zmax - max(3.5, height * 0.45):
@@ -398,6 +418,16 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
                         top_z_buckets[zb] = top_z_buckets.get(zb, 0.0) + tri_area
                 elif nz_unit < -0.766 and cz > zmin + 0.5:
                     steep_overhang_area += tri_area
+                    if cz > zmin + 1.5:
+                        down_verts.add(v1)
+                        down_verts.add(v2)
+                        down_verts.add(v3)
+
+        # Any vertex on a steep downward overhang strictly lower than all its neighbors is a mid-air island/tip
+        for vi in down_verts:
+            vx, vy, vz = wverts[vi]
+            if vz > zmin + 1.5 and vz < min_nbr_z.get(vi, -math.inf) - 0.02:
+                island_bins.add((int(round(vx / 5.0)), int(round(vy / 5.0)), int(round(vz / 5.0))))
 
     p25_edge = 0.0
     fine_ratio = 0.0
@@ -430,6 +460,8 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
         has_top_relief=has_top_relief,
     )
     steep_pct = round(100.0 * steep_overhang_area / sampled_area, 1) if sampled_area > 0 else 0.0
+    scale_area = (total_surface / sampled_area) if (sampled_area > 0 and total_surface > 0) else 1.0
+    steep_mm2 = round(steep_overhang_area * scale_area, 1)
 
     return PartFootprint(
         object_id=object_id,
@@ -447,6 +479,8 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
         surface_mm2=round(total_surface, 2),
         min_z=round(zmin, 2),
         steep_overhang_pct=steep_pct,
+        steep_overhang_mm2=steep_mm2,
+        floating_islands=len(island_bins),
     )
 
 
