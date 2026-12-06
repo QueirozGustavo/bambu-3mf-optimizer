@@ -441,6 +441,10 @@ export const TRANSLATIONS = {
     plaqueGuide1: "1. Detectamos a face com texto/logo ({face}) e cortamos uma placa de {mm} mm já virada para cima (+Z).",
     plaqueGuide2: "2. A placa já vem com Arachne + linhas de 0.36 mm + camada 0.12 mm + Ironing para letras super legíveis.",
     plaqueGuide3: "3. Imprima o corpo em pé e a placa deitada (pode até trocar de cor na camada da letra!) e cole na lateral.",
+    optAutoSupports: "Auto-Suporte (ativa/desativa conforme overhangs e pontas no ar)",
+    supVerdictNeeded: "Suporte: Necessário",
+    supVerdictOptional: "Suporte: Opcional",
+    supVerdictNone: "Suporte: Não precisa",
   },
   en: {
     pageTitle: "Sala de Máquinas 3D — Bambu 3MF Optimizer",
@@ -878,6 +882,10 @@ export const TRANSLATIONS = {
     plaqueGuide1: "1. Auto-detected the text/logo face ({face}) and sliced a {mm} mm plaque rotated flat face-up (+Z).",
     plaqueGuide2: "2. The plaque is pre-configured with Arachne + 0.36 mm lines + 0.12 mm layers + Ironing for sharp letters.",
     plaqueGuide3: "3. Print the body upright and the plaque flat (great for a 2-color layer swap!) then glue onto the side.",
+    optAutoSupports: "Auto-Support (auto enable/disable from overhangs & floating tips)",
+    supVerdictNeeded: "Supports: Needed",
+    supVerdictOptional: "Supports: Optional",
+    supVerdictNone: "Supports: Not needed",
   },
 };
 

@@ -175,6 +175,7 @@ class Result:
     material_report: dict[str, Any] | None = None
     estimates: dict[str, Any] | None = None
     preflight: dict[str, Any] | None = None
+    support_advice: dict[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -813,16 +814,34 @@ def preflight_audit(
             "detail": "Nenhuma peça flutuando detectada.",
         })
 
-    # 3. Steep unsupported overhangs (>50° with enable_support=0)
-    steep = [p for p in parts if p.steep_overhang_pct >= 6.0]
-    if steep and not insp.support_enabled:
-        deductions += 15
-        worst = max(steep, key=lambda p: p.steep_overhang_pct)
+    # 3. Steep unsupported overhangs & mid-air floating islands vs. unnecessary supports
+    total_islands = sum(p.floating_islands for p in parts)
+    max_ovh_pct = max((p.steep_overhang_pct for p in parts), default=0.0)
+    total_ovh_mm2 = sum(p.steep_overhang_mm2 for p in parts)
+    if (total_islands >= 1 or max_ovh_pct >= 6.0 or total_ovh_mm2 >= 180.0) and not insp.support_enabled:
+        if total_islands >= 1:
+            deductions += 20
+            checks.append({
+                "id": "unsupported_overhangs",
+                "severity": "critical",
+                "title": f"Suporte necessário ({total_islands} ponta(s) solta(s) no ar · {max_ovh_pct:.1f}% overhang)",
+                "detail": "Existem regiões começando no ar com suportes desligados — ative Auto-Suporte (árvore Easy-Peel).",
+            })
+        else:
+            deductions += 15
+            worst = max(parts, key=lambda p: p.steep_overhang_pct)
+            checks.append({
+                "id": "unsupported_overhangs",
+                "severity": "warning",
+                "title": f"Overhangs íngremes sem suporte ({worst.steep_overhang_pct:.1f}%)",
+                "detail": f"{worst.name} tem áreas >50° no ar com suportes desligados — ative Auto-Suporte ou rotacione.",
+            })
+    elif parts and total_islands == 0 and max_ovh_pct < 2.0 and total_ovh_mm2 < 35.0 and insp.support_enabled and not (insp.painted_supports or insp.support_enforcers):
         checks.append({
-            "id": "unsupported_overhangs",
-            "severity": "warning",
-            "title": f"Overhangs íngremes sem suporte ({worst.steep_overhang_pct:.1f}%)",
-            "detail": f"{worst.name} tem áreas >50° no ar com suportes desligados — ative suportes árvore ou rotacione.",
+            "id": "unnecessary_supports",
+            "severity": "info",
+            "title": "Suportes ativados sem necessidade (0% overhangs críticos)",
+            "detail": "O modelo não tem overhangs >50° nem pontas no ar — desative suportes (ou use Auto-Suporte) para economizar filamento e tempo.",
         })
 
     # 4. Object-level override conflicts in model_settings.config
@@ -928,6 +947,39 @@ def preflight_audit(
 HIDE_LINES_MODES = ("off", "smooth", "fuzzy")
 
 
+def _compute_support_advice(insp: Inspection, geo: geometry.GeometryReport | None) -> dict[str, Any] | None:
+    """Analyze mesh overhangs and mid-air floating islands to decide whether supports are necessary."""
+    if geo is None or not geo.parts:
+        return None
+    parts = geo.parts
+    max_pct = round(max(p.steep_overhang_pct for p in parts), 1)
+    total_mm2 = round(sum(p.steep_overhang_mm2 for p in parts), 1)
+    total_islands = sum(p.floating_islands for p in parts)
+
+    if total_islands >= 1 or max_pct >= 6.0 or total_mm2 >= 180.0:
+        verdict = "needed"
+        if total_islands >= 1:
+            reason = f"{total_islands} ponta(s) solta(s) no ar e {max_pct:.1f}% de overhang >50°"
+        else:
+            reason = f"{max_pct:.1f}% de área com overhang >50° ({total_mm2:.0f} mm²)"
+    elif max_pct >= 2.0 or total_mm2 >= 35.0:
+        verdict = "optional"
+        reason = f"Overhangs leves ({max_pct:.1f}% · {total_mm2:.0f} mm²) — geralmente imprimem sem suporte"
+    else:
+        verdict = "not_needed"
+        reason = "Nenhum overhang crítico >50° nem pontas soltas no ar"
+
+    return {
+        "verdict": verdict,
+        "current_enabled": bool(insp.support_enabled),
+        "action": "kept",
+        "max_overhang_pct": max_pct,
+        "total_overhang_mm2": total_mm2,
+        "floating_islands": total_islands,
+        "reason": reason,
+    }
+
+
 def process_file(
     path: str | os.PathLike,
     preserve_manual: bool = False,
@@ -939,6 +991,7 @@ def process_file(
     orca_ultra: bool = False,
     easy_supports: bool = False,
     crisp_text: bool = False,
+    auto_supports: bool = False,
 ) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
@@ -976,7 +1029,36 @@ def process_file(
     insp = inspect(cfg, model, geo)
     issues = diagnose(cfg, insp)
     brim_advice = _compute_brim_advice(cfg, geo)
-    changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile, easy_supports=easy_supports)
+    support_advice = _compute_support_advice(insp, geo)
+    pre_changes: list[Change] = []
+
+    if auto_supports and support_advice is not None:
+        ed_as = _Editor(cfg)
+        if support_advice["verdict"] == "needed" and not insp.support_enabled:
+            ed_as.set(
+                "enable_support",
+                "1",
+                f"Auto-Support: enabled tree supports ({support_advice['reason']})",
+            )
+            insp.support_enabled = True
+            support_advice["action"] = "enabled"
+            support_advice["current_enabled"] = True
+        elif (
+            support_advice["verdict"] == "not_needed"
+            and insp.support_enabled
+            and not (insp.painted_supports or insp.support_enforcers)
+        ):
+            ed_as.set(
+                "enable_support",
+                "0",
+                "Auto-Support: disabled unnecessary supports (0% critical overhangs)",
+            )
+            insp.support_enabled = False
+            support_advice["action"] = "disabled"
+            support_advice["current_enabled"] = False
+        pre_changes.extend(ed_as.changes)
+
+    changes = pre_changes + optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile, easy_supports=easy_supports)
 
     if hide_lines != "off":
         ed_hl = _Editor(cfg)
@@ -1208,6 +1290,7 @@ def process_file(
         material_report=material_report,
         estimates=estimates,
         preflight=preflight,
+        support_advice=support_advice,
     )
     if dry_run:
         return result
