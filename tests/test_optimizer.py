@@ -581,4 +581,42 @@ def test_easy_supports_pop_off_clearance(make_3mf):
     assert main([str(src), "--easy-supports", "--dry-run"]) == 0
 
 
+def test_crisp_text_and_split_name_plaque(make_3mf):
+    from bambu3mf_optimizer import noams
+
+    src = make_3mf(
+        overrides={
+            "wall_generator": "classic",
+            "outer_wall_line_width": "0.42",
+            "top_surface_line_width": "0.42",
+            "layer_height": "0.16",
+            "outer_wall_speed": ["60"],
+            "top_surface_speed": ["150"],
+        },
+        box=(50.0, 80.0, 100.0),
+    )
+    res = process_file(src, crisp_text=True)
+    cfg = settings_of(res.output)
+    assert cfg["wall_generator"] == "arachne"
+    assert cfg["min_bead_width"] == "75%"
+    assert cfg["min_feature_size"] == "15%"
+    assert cfg["outer_wall_line_width"] == "0.36"
+    assert cfg["top_surface_line_width"] == "0.36"
+    assert cfg["layer_height"] == "0.12"
+    assert cfg["outer_wall_speed"] == ["45"]
+    assert cfg["top_surface_speed"] == ["60"]
+    assert cfg["only_one_wall_top"] == "1"
+    assert cfg["ironing_type"] == "top"
+    assert main([str(src), "--crisp-text", "--dry-run"]) == 0
+
+    parts = noams.split_name_plaque(res.output.read_bytes(), source_filename=src.name)
+    assert len(parts) == 2
+    assert parts[0]["role"] == "body"
+    assert parts[1]["role"] == "name_plaque"
+    # Plaque rotated flat face-up -> Z height is the thin plaque thickness (~3 mm)
+    assert parts[1]["dims"]["z"] <= 5.5
+    assert parts[1]["preview_png"].startswith(b"\x89PNG")
+
+
+
 

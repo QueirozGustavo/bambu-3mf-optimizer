@@ -24,6 +24,7 @@ const optAutoBrim = document.getElementById("opt-auto-brim");
 const optHideLines = document.getElementById("opt-hide-lines");
 const optOrcaUltra = document.getElementById("opt-orca-ultra");
 const optEasySupports = document.getElementById("opt-easy-supports");
+const optCrispText = document.getElementById("opt-crisp-text");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
@@ -481,6 +482,7 @@ function currentOptions() {
     hideLines: (optHideLines && optHideLines.value) || "off",
     orcaUltra: Boolean(optOrcaUltra && optOrcaUltra.checked),
     easySupports: Boolean(optEasySupports && optEasySupports.checked),
+    crispText: Boolean(optCrispText && optCrispText.checked),
     profile: selectedProfile(),
   };
 }
@@ -1490,7 +1492,10 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename, filaments = []) {
     cutBtn.textContent = t("cutBtn", { n: countSel.value });
   });
 
-  cutRow.append(axisLabel, countLabel, noAmsCheckLabel, cutBtn);
+  const plaqueBtn = el("button", "btn btn-secondary btn-sm", t("plaqueBtn"));
+  plaqueBtn.type = "button";
+
+  cutRow.append(axisLabel, countLabel, noAmsCheckLabel, cutBtn, plaqueBtn);
   panel.append(cutRow);
 
   const actionsRow = el("div", "noams-actions");
@@ -1592,6 +1597,99 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename, filaments = []) {
     } finally {
       cutBtn.disabled = false;
       cutBtn.textContent = origText;
+    }
+  });
+
+  plaqueBtn.addEventListener("click", async () => {
+    plaqueBtn.disabled = true;
+    const origText = plaqueBtn.textContent;
+    plaqueBtn.textContent = t("noamsWorking");
+    try {
+      const copy = sourceBuf.slice(0);
+      const { payload } = await sendJob(
+        {
+          type: "noams_plaque",
+          filename,
+          buffer: copy,
+          noAms: noAmsCb.checked,
+        },
+        [copy]
+      );
+      if (payload && payload.status === "ok" && Array.isArray(payload.files) && payload.files.length > 0) {
+        const first = payload.files[0];
+        filesOut.replaceChildren();
+        filesOut.append(
+          makeGuideBox([
+            t("plaqueGuide1", { face: first.face || "+X", mm: first.thickness_mm || 3 }),
+            t("plaqueGuide2"),
+            t("plaqueGuide3"),
+          ])
+        );
+        const builtUrls = [];
+        const cardsGrid = el("div", "noams-cards-grid");
+        for (const f of payload.files) {
+          const bytes = b64ToUint8(f.b64);
+          const url = URL.createObjectURL(new Blob([bytes], { type: "model/3mf" }));
+          downloadables.push({ filename: f.filename, url });
+          builtUrls.push({ filename: f.filename, url });
+
+          const cardEl = el("div", "noams-split-card");
+          if (f.preview_data_url) {
+            const prevBtn = el("button", "noams-preview-btn");
+            prevBtn.type = "button";
+            prevBtn.title = f.filename;
+            const img = document.createElement("img");
+            img.src = f.preview_data_url;
+            img.alt = f.filename;
+            prevBtn.append(img);
+            prevBtn.addEventListener("click", () => openPreviewModal(f.filename, f.preview_data_url));
+            cardEl.append(prevBtn);
+          }
+
+          const bodyEl = el("div", "noams-split-body");
+          const metaRow = el("div", "noams-file-info");
+          metaRow.append(
+            el("span", "part-tag", f.role === "name_plaque" ? "Placa Face-Up (+Z)" : "Corpo Principal"),
+            el("span", "part-tag", `${f.material}`)
+          );
+          const nameEl = el("div", "noams-file-name", f.filename);
+          nameEl.title = f.filename;
+          bodyEl.append(metaRow, nameEl);
+
+          if (f.dims && (f.dims.x || f.dims.y || f.dims.z)) {
+            bodyEl.append(
+              el("div", "noams-dims", `${f.dims.x} × ${f.dims.y} × ${f.dims.z} mm`)
+            );
+          }
+
+          const dlBtn = el("button", "btn btn-secondary btn-sm noams-card-dl", t("btnDownload"));
+          dlBtn.type = "button";
+          dlBtn.addEventListener("click", () => triggerDownload(url, f.filename));
+          bodyEl.append(dlBtn);
+
+          cardEl.append(bodyEl);
+          cardsGrid.append(cardEl);
+        }
+        filesOut.append(cardsGrid);
+        if (builtUrls.length > 1) {
+          const allBtn = el(
+            "button",
+            "btn btn-primary btn-sm noams-dl-all",
+            t("cutDownloadAll", { n: builtUrls.length })
+          );
+          allBtn.type = "button";
+          allBtn.addEventListener("click", () => {
+            builtUrls.forEach((item, idx) => {
+              setTimeout(() => triggerDownload(item.url, item.filename), idx * 180);
+            });
+          });
+          filesOut.append(allBtn);
+        }
+        filesOut.hidden = false;
+      }
+    } finally {
+      plaqueBtn.disabled = false;
+      plaqueBtn.textContent = origText;
     }
   });
 

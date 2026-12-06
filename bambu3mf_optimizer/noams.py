@@ -1481,3 +1481,330 @@ def cut_into_multiparts(
         })
 
     return outputs
+
+
+def _rotate_face_up(
+    pt: tuple[float, float, float],
+    face: str,
+) -> tuple[float, float, float]:
+    """Rotate a point by 90 degrees so the chosen vertical side face points straight up (+Z)."""
+    x, y, z = pt
+    if face == "+X":
+        return (-z, y, x)
+    if face == "-X":
+        return (z, y, -x)
+    if face == "+Y":
+        return (x, -z, y)
+    if face == "-Y":
+        return (x, z, -y)
+    return pt
+
+
+def split_name_plaque(
+    source_bytes: bytes,
+    source_filename: str = "model.3mf",
+    plaque_thickness_mm: float = 0.0,
+    no_ams: bool = False,
+) -> list[dict[str, Any]]:
+    """Detect the vertical side face with fine text/logo detail, slice it off as a flat plaque,
+    rotate the plaque face-up (+Z) with Crisp Text settings, and return [body, name_plaque].
+    """
+    stem = Path(source_filename).stem
+    for suffix in ("_optimized", "_noams"):
+        if stem.lower().endswith(suffix):
+            stem = stem[: -len(suffix)]
+    stem = stem or "model"
+
+    with zipfile.ZipFile(io.BytesIO(source_bytes)) as zin:
+        names = zin.namelist()
+        if PROJECT_SETTINGS not in names or ROOT_MODEL not in names:
+            return []
+        cfg = json.loads(zin.read(PROJECT_SETTINGS).decode("utf-8-sig"))
+        f_types = [_first(t) or "PLA" for t in _as_list(cfg.get("filament_type"))] or ["PLA"]
+        f_cols = [_norm_hex(c) for c in _as_list(cfg.get("filament_colour"))]
+        first_hex = f_cols[0] if f_cols and f_cols[0] else "#1C5F67"
+        first_mat = str(f_types[0] or "PLA")
+
+        obj_cache: dict[str, dict[str, dict[str, Any]]] = {}
+
+        def get_objs(mpath: str) -> dict[str, dict[str, Any]]:
+            if mpath in obj_cache:
+                return obj_cache[mpath]
+            out: dict[str, dict[str, Any]] = {}
+            if mpath not in names:
+                obj_cache[mpath] = out
+                return out
+            root = ET.fromstring(zin.read(mpath))
+            for obj_el in root.iter():
+                if not obj_el.tag.endswith("object"):
+                    continue
+                oid = obj_el.get("id", "")
+                if not oid:
+                    continue
+                verts: list[tuple[float, float, float]] = []
+                tris: list[tuple[int, int, int]] = []
+                comps: list[tuple[str, str, geometry.Transform]] = []
+                for child in obj_el:
+                    ctag = child.tag.rsplit("}", 1)[-1]
+                    if ctag == "mesh":
+                        for sub in child:
+                            stag = sub.tag.rsplit("}", 1)[-1]
+                            if stag == "vertices":
+                                for v in sub:
+                                    verts.append((
+                                        float(v.get("x", 0.0)),
+                                        float(v.get("y", 0.0)),
+                                        float(v.get("z", 0.0)),
+                                    ))
+                            elif stag == "triangles":
+                                for t in sub:
+                                    tris.append((
+                                        int(t.get("v1", 0)),
+                                        int(t.get("v2", 0)),
+                                        int(t.get("v3", 0)),
+                                    ))
+                    elif ctag == "components":
+                        for c in child:
+                            if c.tag.rsplit("}", 1)[-1] == "component":
+                                cid = c.get("objectid", "")
+                                cpath = (c.get(f"{{{geometry.PROD_NS}}}path") or mpath).lstrip("/")
+                                ctf = geometry.parse_transform(c.get("transform"))
+                                comps.append((cpath, cid, ctf))
+                out[oid] = {"verts": verts, "tris": tris, "comps": comps}
+            obj_cache[mpath] = out
+            return out
+
+        root_el = ET.fromstring(zin.read(ROOT_MODEL))
+        build_items: list[tuple[str, geometry.Transform]] = []
+        for elem in root_el.iter():
+            if elem.tag.rsplit("}", 1)[-1] == "item":
+                oid = elem.get("objectid", "")
+                if oid:
+                    build_items.append((oid, geometry.parse_transform(elem.get("transform"))))
+
+        def walk(mpath: str, oid: str, tf: geometry.Transform, depth: int = 0):
+            obj = get_objs(mpath).get(oid)
+            if not obj or depth > 16:
+                return
+            if obj["verts"]:
+                yield obj, tf
+            for cpath, cid, ctf in obj["comps"]:
+                yield from walk(cpath, cid, geometry.compose(ctf, tf), depth + 1)
+
+        all_tris: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]] = []
+        xmin = ymin = zmin = math.inf
+        xmax = ymax = zmax = -math.inf
+
+        for oid, tf in build_items:
+            for obj, mtf in walk(ROOT_MODEL, oid, tf):
+                wverts = [
+                    (
+                        x * mtf[0] + y * mtf[3] + z * mtf[6] + mtf[9],
+                        x * mtf[1] + y * mtf[4] + z * mtf[7] + mtf[10],
+                        x * mtf[2] + y * mtf[5] + z * mtf[8] + mtf[11],
+                    )
+                    for x, y, z in obj["verts"]
+                ]
+                for wx, wy, wz in wverts:
+                    if wx < xmin:
+                        xmin = wx
+                    if wx > xmax:
+                        xmax = wx
+                    if wy < ymin:
+                        ymin = wy
+                    if wy > ymax:
+                        ymax = wy
+                    if wz < zmin:
+                        zmin = wz
+                    if wz > zmax:
+                        zmax = wz
+                n_v = len(wverts)
+                for v1, v2, v3 in obj["tris"]:
+                    if v1 < n_v and v2 < n_v and v3 < n_v:
+                        all_tris.append((wverts[v1], wverts[v2], wverts[v3]))
+
+        if not all_tris or xmax - xmin < 4.0 or ymax - ymin < 4.0:
+            return []
+
+        base_entries = [
+            (info, zin.read(info.filename) if not info.is_dir() else b"")
+            for info in zin.infolist()
+            if not (info.filename.startswith("3D/Objects/") and info.filename.endswith(".model"))
+        ]
+
+    # Detect which vertical side face (+X, -X, +Y, -Y) holds the dense text/logo triangles
+    face_depths: dict[str, list[float]] = {"+X": [], "-X": [], "+Y": [], "-Y": []}
+    for a, b, c in all_tris:
+        e_min = min(math.dist(a, b), math.dist(b, c), math.dist(c, a))
+        if e_min >= 1.0:
+            continue
+        cx = (a[0] + b[0] + c[0]) / 3.0
+        cy = (a[1] + b[1] + c[1]) / 3.0
+        if xmax - cx <= 5.0:
+            face_depths["+X"].append(xmax - min(a[0], b[0], c[0]))
+        if cx - xmin <= 5.0:
+            face_depths["-X"].append(max(a[0], b[0], c[0]) - xmin)
+        if ymax - cy <= 5.0:
+            face_depths["+Y"].append(ymax - min(a[1], b[1], c[1]))
+        if cy - ymin <= 5.0:
+            face_depths["-Y"].append(max(a[1], b[1], c[1]) - ymin)
+
+    best_face = max(face_depths.keys(), key=lambda f: len(face_depths[f]))
+    if len(face_depths[best_face]) < 10:
+        best_face = "+X"
+
+    axis_idx = 0 if best_face.endswith("X") else 1
+    is_pos = best_face.startswith("+")
+    outer_coord = (xmax if is_pos else xmin) if axis_idx == 0 else (ymax if is_pos else ymin)
+
+    if plaque_thickness_mm > 0.5:
+        thickness = plaque_thickness_mm
+    elif face_depths[best_face]:
+        depths_sorted = sorted(face_depths[best_face])
+        p98_depth = depths_sorted[int(0.98 * (len(depths_sorted) - 1))]
+        thickness = max(2.2, min(5.0, round(p98_depth + 0.6, 2)))
+    else:
+        thickness = 3.0
+
+    cut_pos = outer_coord - thickness if is_pos else outer_coord + thickness
+
+    body_tris = []
+    plaque_tris = []
+    body_segs = []
+    plaque_segs = []
+
+    for a, b, c in all_tris:
+        tmin = min(a[axis_idx], b[axis_idx], c[axis_idx])
+        tmax = max(a[axis_idx], b[axis_idx], c[axis_idx])
+
+        # Body side
+        if (is_pos and tmin < cut_pos + 1e-5) or (not is_pos and tmax > cut_pos - 1e-5):
+            poly = [a, b, c]
+            if (is_pos and tmax > cut_pos + 1e-5) or (not is_pos and tmin < cut_pos - 1e-5):
+                poly, pts = _clip_poly_plane(poly, axis_idx, cut_pos, keep_above=not is_pos)
+                if len(pts) >= 2:
+                    body_segs.append((pts[0], pts[-1]))
+            if len(poly) >= 3:
+                for k in range(1, len(poly) - 1):
+                    body_tris.append((poly[0], poly[k], poly[k + 1]))
+
+        # Plaque side
+        if (is_pos and tmax > cut_pos - 1e-5) or (not is_pos and tmin < cut_pos + 1e-5):
+            poly = [a, b, c]
+            if (is_pos and tmin < cut_pos - 1e-5) or (not is_pos and tmax > cut_pos + 1e-5):
+                poly, pts = _clip_poly_plane(poly, axis_idx, cut_pos, keep_above=is_pos)
+                if len(pts) >= 2:
+                    plaque_segs.append((pts[0], pts[-1]))
+            if len(poly) >= 3:
+                for k in range(1, len(poly) - 1):
+                    plaque_tris.append((poly[0], poly[k], poly[k + 1]))
+
+    if not body_tris or not plaque_tris:
+        return []
+
+    if body_segs:
+        body_tris.extend(_cap_cut_segments(body_segs, axis_idx, cut_pos, outward_positive=is_pos))
+    if plaque_segs:
+        plaque_tris.extend(_cap_cut_segments(plaque_segs, axis_idx, cut_pos, outward_positive=not is_pos))
+
+    # Rotate plaque so the engraved/embossed text face points straight UP (+Z)
+    plaque_tris = [
+        (_rotate_face_up(a, best_face), _rotate_face_up(b, best_face), _rotate_face_up(c, best_face))
+        for a, b, c in plaque_tris
+    ]
+
+    # Build Crisp Text config for the flat face-up name plaque
+    base_cfg = _collapse_cfg_to_single_slot(cfg, slot=1) if no_ams else copy.deepcopy(cfg)
+    plaque_cfg = copy.deepcopy(base_cfg)
+    crisp_updates = {
+        "wall_generator": "arachne",
+        "min_bead_width": "75%",
+        "min_feature_size": "15%",
+        "outer_wall_line_width": "0.36",
+        "top_surface_line_width": "0.36",
+        "layer_height": "0.12",
+        "only_one_wall_top": "1",
+        "small_area_infill_flow_compensation": "1",
+        "ironing_type": "top",
+        "enable_support": "0",
+    }
+    for k, v in crisp_updates.items():
+        old = plaque_cfg.get(k)
+        plaque_cfg[k] = [v] * max(1, len(old)) if isinstance(old, list) else v
+    for k, v in (("outer_wall_speed", "45"), ("top_surface_speed", "60")):
+        old = plaque_cfg.get(k)
+        plaque_cfg[k] = [v] * max(1, len(old)) if isinstance(old, list) else [v]
+    diff = plaque_cfg.get("different_settings_to_system")
+    if isinstance(diff, list) and diff:
+        items = [x for x in str(diff[0]).split(";") if x]
+        for k in list(crisp_updates.keys()) + ["outer_wall_speed", "top_surface_speed"]:
+            if k not in items:
+                items.append(k)
+        diff = list(diff)
+        diff[0] = ";".join(items)
+        plaque_cfg["different_settings_to_system"] = diff
+
+    def _package(tris, label: str, piece_cfg: dict, role: str, idx: int) -> dict[str, Any]:
+        z0 = min(min(t[0][2], t[1][2], t[2][2]) for t in tris)
+        if abs(z0) > 1e-5:
+            tris = [
+                ((a[0], a[1], a[2] - z0), (b[0], b[1], b[2] - z0), (c[0], c[1], c[2] - z0))
+                for a, b, c in tris
+            ]
+        out_name = f"{label}.3mf"
+        model_xml = _build_single_mesh_model_xml(tris, label)
+        ms_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            "<config>\n"
+            '  <object id="1">\n'
+            f'    <metadata key="name" value="{label}"/>\n'
+            '    <metadata key="extruder" value="1"/>\n'
+            "  </object>\n"
+            "</config>\n"
+        ).encode("utf-8")
+        c_bytes = json.dumps(piece_cfg, indent=4, ensure_ascii=False).encode("utf-8")
+        buf = io.BytesIO()
+        has_ms = False
+        with zipfile.ZipFile(buf, "w") as zout:
+            for info, raw in base_entries:
+                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                zi.compress_type = info.compress_type
+                zi.external_attr = info.external_attr
+                zi.create_system = info.create_system
+                zi.comment = info.comment
+                if info.is_dir():
+                    zout.writestr(zi, b"")
+                    continue
+                if info.filename == PROJECT_SETTINGS:
+                    zout.writestr(zi, c_bytes)
+                elif info.filename == ROOT_MODEL:
+                    zout.writestr(zi, model_xml)
+                elif info.filename == MODEL_SETTINGS:
+                    has_ms = True
+                    zout.writestr(zi, ms_xml)
+                else:
+                    zout.writestr(zi, raw)
+            if not has_ms:
+                zout.writestr(MODEL_SETTINGS, ms_xml)
+        out_bytes = buf.getvalue()
+        preview_png, dims = render_split_preview_png(out_bytes, hex_color=first_hex)
+        return {
+            "part_index": idx,
+            "total_parts": 2,
+            "role": role,
+            "face": best_face,
+            "thickness_mm": round(thickness, 2),
+            "axis": best_face,
+            "color": first_hex,
+            "material": first_mat,
+            "filename": out_name,
+            "dims": dims,
+            "preview_png": preview_png,
+            "bytes": out_bytes,
+        }
+
+    return [
+        _package(body_tris, f"{stem}_corpo", base_cfg, "body", 1),
+        _package(plaque_tris, f"{stem}_placa_nome_faceup", plaque_cfg, "name_plaque", 2),
+    ]
+
