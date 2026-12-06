@@ -1129,6 +1129,7 @@ def optimize_bytes(
     hide_lines: str = "off",
     orca_ultra: bool = False,
     easy_supports: bool = False,
+    crisp_text: bool = False,
 ):
     safe_name = Path(filename).name or "project.3mf"
     if safe_name.lower().endswith(".gcode.3mf"):
@@ -1164,6 +1165,7 @@ def optimize_bytes(
                 hide_lines=str(hide_lines or "off"),
                 orca_ultra=bool(orca_ultra),
                 easy_supports=bool(easy_supports),
+                crisp_text=bool(crisp_text),
             )
         except NotBambuProject as exc:
             return (
@@ -1415,6 +1417,34 @@ def noams_cut_bytes(filename: str, data, parts_count: int = 2, axis: str = "z", 
         files.append({
             "part_index": item["part_index"],
             "total_parts": item["total_parts"],
+            "axis": item["axis"],
+            "color": item["color"],
+            "material": item["material"],
+            "filename": item["filename"],
+            "dims": item.get("dims"),
+            "preview_data_url": ("data:image/png;base64," + preview_b64) if preview_b64 else "",
+            "size": len(item["bytes"]),
+            "b64": base64.b64encode(item["bytes"]).decode("ascii"),
+        })
+    return json.dumps({"status": "ok", "files": files})
+
+
+def noams_plaque_bytes(filename: str, data, no_ams: bool = False):
+    safe_name = Path(filename).name or "project.3mf"
+    items = noams.split_name_plaque(
+        bytes(data),
+        source_filename=safe_name,
+        no_ams=bool(no_ams),
+    )
+    files = []
+    for item in items:
+        preview_b64 = base64.b64encode(item["preview_png"]).decode("ascii") if item.get("preview_png") else ""
+        files.append({
+            "part_index": item["part_index"],
+            "total_parts": item["total_parts"],
+            "role": item.get("role", ""),
+            "face": item.get("face", "+X"),
+            "thickness_mm": item.get("thickness_mm", 3.0),
             "axis": item["axis"],
             "color": item["color"],
             "material": item["material"],
@@ -1846,6 +1876,24 @@ self.addEventListener("message", async (event) => {
         payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
       });
     }
+    return;
+  }
+
+  if (msg.type === "noams_plaque") {
+    const { id, filename, buffer, noAms } = msg;
+    try {
+      const pyodide = await ensurePyodide();
+      const fn = pyodide.globals.get("noams_plaque_bytes");
+      const jsonText = fn(filename, new Uint8Array(buffer), Boolean(noAms));
+      fn.destroy();
+      self.postMessage({ type: "result", id, payload: JSON.parse(jsonText), buffer: null });
+    } catch (err) {
+      self.postMessage({
+        type: "result",
+        id,
+        payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
+      });
+    }
   }
 });
 
@@ -1867,7 +1915,8 @@ async function runOptimize(pyodide, id, filename, uint8Data, options = {}, paint
     Boolean(options.autoBrim),
     String(options.hideLines || "off"),
     Boolean(options.orcaUltra),
-    Boolean(options.easySupports)
+    Boolean(options.easySupports),
+    Boolean(options.crispText)
   );
   try {
     const jsonText = tupleProxy.get(0);

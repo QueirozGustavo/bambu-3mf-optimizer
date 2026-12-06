@@ -938,6 +938,7 @@ def process_file(
     hide_lines: str = "off",
     orca_ultra: bool = False,
     easy_supports: bool = False,
+    crisp_text: bool = False,
 ) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
@@ -1003,6 +1004,56 @@ def process_file(
             ed_hl.set("fuzzy_skin_thickness", "0.15", "Fine 0.15 mm grain keeps details sharp while masking lines")
             ed_hl.set("fuzzy_skin_point_distance", "0.3", "Tight 0.3 mm spacing for a uniform matte finish")
         changes.extend(ed_hl.changes)
+
+    if crisp_text:
+        ed_ct = _Editor(cfg)
+        nozzle_d = _num(cfg.get("nozzle_diameter"), 0.4) or 0.4
+        fine_lw = round(nozzle_d * 0.90, 2)  # 0.36 mm on 0.4 mm nozzle
+        ed_ct.set("wall_generator", "arachne", "Crisp Text: Arachne variable-width walls prevent thin letters from disappearing")
+        ed_ct.set("min_bead_width", "75%", "Crisp Text: allows finer letter strokes down to 75% line width")
+        ed_ct.set("min_feature_size", "15%", "Crisp Text: preserves tiny serifs and narrow letter gaps")
+        ed_ct.map_numeric(
+            "outer_wall_line_width",
+            lambda v, cap=fine_lw: min(v, cap) if v > 0 else cap,
+            _fmt(fine_lw),
+            f"Crisp Text: narrower {_fmt(fine_lw)} mm outer wall sharpens embossed/engraved letters",
+        )
+        ed_ct.map_numeric(
+            "top_surface_line_width",
+            lambda v, cap=fine_lw: min(v, cap) if v > 0 else cap,
+            _fmt(fine_lw),
+            f"Crisp Text: narrower {_fmt(fine_lw)} mm top lines make flat text crisp",
+        )
+        cur_lh = _num(cfg.get("layer_height"), 0.2) or 0.2
+        if cur_lh > 0.12 + 1e-6:
+            ed_ct.set("layer_height", "0.12", "Crisp Text: 0.12 mm layers sharpen fine lettering edges")
+            insp.layer_height = 0.12
+            if insp.support_enabled:
+                new_z = support_top_z_distance(insp.material, 0.12)
+                if easy_supports:
+                    new_z = round(new_z + 0.02, 2)
+                ed_ct.set("support_top_z_distance", _fmt(new_z), f"Recalibrated for 0.12 mm layer height ({insp.material})")
+                ed_ct.set("support_bottom_z_distance", _fmt(new_z), "Matches top Z-gap for 0.12 mm layer height")
+        ed_ct.map_numeric(
+            "outer_wall_speed",
+            lambda v: min(v, 45.0) if v > 0 else 45.0,
+            "45",
+            "Crisp Text: 45 mm/s outer wall eliminates ringing on letter corners",
+            list_default=True,
+        )
+        ed_ct.map_numeric(
+            "top_surface_speed",
+            lambda v: min(v, 60.0) if v > 0 else 60.0,
+            "60",
+            "Crisp Text: 60 mm/s top surface keeps letter faces clean",
+            list_default=True,
+        )
+        ed_ct.set("only_one_wall_top", "1", "Crisp Text: single perimeter on top surfaces prevents squished letter tops")
+        ed_ct.set("small_area_infill_flow_compensation", "1", "Crisp Text: prevents over-extrusion blobs inside small letters")
+        ed_ct.set("ironing_type", "top", "Crisp Text: smooths flat surfaces around embossed/engraved text")
+        ed_ct.set("detect_overhang_wall", "1", "Crisp Text: detects tiny horizontal letter overhangs")
+        ed_ct.set("enable_overhang_speed", "1", "Crisp Text: slows down on horizontal letter bars", list_default=True)
+        changes.extend(ed_ct.changes)
 
     if orca_ultra:
         ed_ou = _Editor(cfg)
