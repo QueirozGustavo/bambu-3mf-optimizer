@@ -19,9 +19,10 @@
  */
 
 const DB_NAME = "sdm3d_studio_db";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_CUSTOMERS = "customers";
 const STORE_ORDERS = "orders";
+const STORE_SPOOLS = "spools";
 const STORE_INVENTORY = "inventory";
 const STORE_TRANSACTIONS = "transactions";
 const STORE_QUOTES = "quotes";
@@ -51,6 +52,7 @@ let dbPromise = null;
 const memStores = {
   [STORE_CUSTOMERS]: new Map(),
   [STORE_ORDERS]: new Map(),
+  [STORE_SPOOLS]: new Map(),
   [STORE_INVENTORY]: new Map(),
   [STORE_TRANSACTIONS]: new Map(),
   [STORE_QUOTES]: new Map(),
@@ -83,6 +85,10 @@ function openDB() {
         os.createIndex("customerId", "customerId", { unique: false });
         os.createIndex("status", "status", { unique: false });
         os.createIndex("createdAt", "createdAt", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_SPOOLS)) {
+        const ss = db.createObjectStore(STORE_SPOOLS, { keyPath: "id" });
+        ss.createIndex("material", "material", { unique: false });
       }
       if (!db.objectStoreNames.contains(STORE_INVENTORY)) {
         const inv = db.createObjectStore(STORE_INVENTORY, { keyPath: "id" });
@@ -266,6 +272,9 @@ export async function saveOrder(data) {
     profitTotal: Number(data.profitTotal) || 0,
     status,
     paymentStatus,
+    spoolId: String(data.spoolId || "").trim(),
+    spoolLabel: String(data.spoolLabel || "").trim(),
+    stockDeducted: Boolean(data.stockDeducted),
     dueDate: String(data.dueDate || "").trim(),
     leadTime: String(data.leadTime || "").trim(),
     quoteText: String(data.quoteText || ""),
@@ -300,7 +309,15 @@ export async function updateOrderStatus(id, status) {
   const existing = all.find((o) => o.id === id);
   if (!existing) return null;
   const paymentStatus = status === "delivered" ? "paid" : existing.paymentStatus || "pending";
-  return saveOrder({ ...existing, status, paymentStatus });
+  let stockDeducted = Boolean(existing.stockDeducted);
+  if (!stockDeducted && existing.spoolId && (status === "printing" || status === "delivered")) {
+    const usedG = Math.max(0, (Number(existing.weightG) || 0) * Math.max(1, Number(existing.qty) || 1));
+    if (usedG > 0) {
+      const updated = await deductSpoolGrams(existing.spoolId, usedG);
+      if (updated) stockDeducted = true;
+    }
+  }
+  return saveOrder({ ...existing, status, paymentStatus, stockDeducted });
 }
 
 export async function updateOrderPayment(id, paymentStatus) {
@@ -314,6 +331,56 @@ export async function updateOrderPayment(id, paymentStatus) {
 export async function deleteOrder(id) {
   if (!id) return;
   return deleteFromStore(STORE_ORDERS, id);
+}
+
+// ---------------------------------------------------------------------------
+// Filament Spools Inventory API
+// ---------------------------------------------------------------------------
+
+export async function listSpools() {
+  const rows = await getAllFromStore(STORE_SPOOLS);
+  return rows.sort((a, b) => {
+    const m = String(a.material || "").localeCompare(String(b.material || ""), "pt-BR");
+    if (m !== 0) return m;
+    return String(a.colorName || "").localeCompare(String(b.colorName || ""), "pt-BR");
+  });
+}
+
+export async function saveSpool(data) {
+  const now = new Date().toISOString();
+  const colorName = String(data.colorName || "").trim();
+  if (!colorName) throw new Error("Spool color name is required");
+  const initialG = Math.max(1, Number(data.initialG) || 1000);
+  const remainingG = Math.max(0, Number(data.remainingG ?? initialG));
+  const record = {
+    id: data.id || makeId("spool"),
+    brand: String(data.brand || "").trim() || "Genérico",
+    material: String(data.material || "PLA").trim().toUpperCase(),
+    colorName,
+    colorHex: String(data.colorHex || "#1C5F67").trim().toUpperCase(),
+    initialG,
+    remainingG: Number(remainingG.toFixed(1)),
+    pricePerKg: Math.max(0, Number(data.pricePerKg) || 110),
+    lowStockG: Math.max(0, Number(data.lowStockG ?? 200)),
+    notes: String(data.notes || "").trim(),
+    createdAt: data.createdAt || now,
+    updatedAt: now,
+  };
+  return putInStore(STORE_SPOOLS, record);
+}
+
+export async function deductSpoolGrams(spoolId, grams) {
+  if (!spoolId) return null;
+  const all = await listSpools();
+  const existing = all.find((s) => s.id === spoolId);
+  if (!existing) return null;
+  const nextRem = Math.max(0, Number(existing.remainingG || 0) - Number(grams || 0));
+  return saveSpool({ ...existing, remainingG: Number(nextRem.toFixed(1)) });
+}
+
+export async function deleteSpool(id) {
+  if (!id) return;
+  return deleteFromStore(STORE_SPOOLS, id);
 }
 
 // ---------------------------------------------------------------------------
@@ -598,15 +665,17 @@ export function buildWhatsAppUrl(phone, text) {
 // ---------------------------------------------------------------------------
 
 export async function exportBackupJson() {
-  const [customers, orders, inventory, transactions, quotes, consignmentStores, consignments] = await Promise.all([
-    listCustomers(),
-    listOrders(),
-    listInventory(),
-    listTransactions(),
-    listQuotes(),
-    listConsignmentStores(),
-    listConsignments(),
-  ]);
+  const [customers, orders, spools, inventory, transactions, quotes, consignmentStores, consignments] =
+    await Promise.all([
+      listCustomers(),
+      listOrders(),
+      listSpools(),
+      listInventory(),
+      listTransactions(),
+      listQuotes(),
+      listConsignmentStores(),
+      listConsignments(),
+    ]);
   let pricingPrefs = null;
   try {
     const raw = localStorage.getItem(STUDIO_STORAGE_KEY);
@@ -620,6 +689,7 @@ export async function exportBackupJson() {
       exportedAt: new Date().toISOString(),
       customers,
       orders,
+      spools,
       inventory,
       transactions,
       quotes,
@@ -640,6 +710,7 @@ export async function importBackupJson(jsonText) {
   }
   const customers = Array.isArray(parsed.customers) ? parsed.customers : [];
   const orders = Array.isArray(parsed.orders) ? parsed.orders : [];
+  const spools = Array.isArray(parsed.spools) ? parsed.spools : [];
   const inventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
   const transactions = Array.isArray(parsed.transactions) ? parsed.transactions : [];
   const quotes = Array.isArray(parsed.quotes) ? parsed.quotes : [];
@@ -648,6 +719,7 @@ export async function importBackupJson(jsonText) {
 
   let cCount = 0;
   let oCount = 0;
+  let sCount = 0;
   let iCount = 0;
   let tCount = 0;
   let qCount = 0;
@@ -662,6 +734,12 @@ export async function importBackupJson(jsonText) {
     if (o && (o.description || o.filename)) {
       await putInStore(STORE_ORDERS, o);
       oCount += 1;
+    }
+  }
+  for (const s of spools) {
+    if (s && s.colorName) {
+      await saveSpool(s);
+      sCount += 1;
     }
   }
   for (const item of inventory) {
@@ -705,6 +783,7 @@ export async function importBackupJson(jsonText) {
   return {
     customersImported: cCount,
     ordersImported: oCount,
+    spoolsImported: sCount,
     inventoryImported: iCount,
     transactionsImported: tCount,
     quotesImported: qCount,
@@ -828,6 +907,40 @@ export async function exportFinanceCsv() {
         tx.description,
         Number(tx.amount || 0).toFixed(2).replace(".", ","),
         tx.notes,
+      ]
+        .map(csvCell)
+        .join(";")
+    );
+  }
+  return "\uFEFF" + lines.join("\r\n");
+}
+
+export async function exportSpoolsCsv() {
+  const spools = await listSpools();
+  const headers = [
+    "Marca",
+    "Material",
+    "Cor",
+    "Hex",
+    "Inicial (g)",
+    "Restante (g)",
+    "Preço (R$/kg)",
+    "Alerta Baixo (g)",
+    "Notas",
+  ];
+  const lines = [headers.map(csvCell).join(";")];
+  for (const s of spools) {
+    lines.push(
+      [
+        s.brand,
+        s.material,
+        s.colorName,
+        s.colorHex,
+        Number(s.initialG || 0).toFixed(0),
+        Number(s.remainingG || 0).toFixed(1).replace(".", ","),
+        Number(s.pricePerKg || 0).toFixed(2).replace(".", ","),
+        Number(s.lowStockG || 0).toFixed(0),
+        s.notes,
       ]
         .map(csvCell)
         .join(";")

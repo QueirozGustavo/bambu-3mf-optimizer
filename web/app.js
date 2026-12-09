@@ -12,9 +12,9 @@ import {
 import { buildConsignmentView } from "./consignment.js";
 import { buildCrmView } from "./crm.js";
 import { buildFinanceView } from "./finance.js";
-import { buildInventoryView } from "./inventory.js";
 import { buildCostsSheet, buildPricingPanel } from "./pricing.js";
 import { buildQuotesView } from "./quotes.js";
+import { buildSpoolsView } from "./spools.js";
 import { buildUtilitiesView } from "./utilities.js";
 
 const dropzone = document.getElementById("dropzone");
@@ -25,6 +25,10 @@ const btnHeroBrowse = document.getElementById("btn-hero-browse");
 const btnHeroSample = document.getElementById("btn-hero-sample");
 const btnTopbarUpload = document.getElementById("btn-topbar-upload");
 const optAutoBrim = document.getElementById("opt-auto-brim");
+const optHideLines = document.getElementById("opt-hide-lines");
+const optOrcaUltra = document.getElementById("opt-orca-ultra");
+const optEasySupports = document.getElementById("opt-easy-supports");
+const optCrispText = document.getElementById("opt-crisp-text");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
@@ -361,6 +365,8 @@ function attachReferenceImage(file) {
       paintFilenameEl.textContent = file.name;
       paintEmpty.hidden = true;
       paintActive.hidden = false;
+      const advDrawer = document.getElementById("advanced-drawer");
+      if (advDrawer) advDrawer.open = true;
       recomputeImagePalette(false);
       updateButtons();
       resolve();
@@ -477,6 +483,10 @@ function currentOptions() {
     autoOrient: Boolean(optAutoOrient && optAutoOrient.checked),
     orientGoal: (optOrientGoal && optOrientGoal.value) || "hide_front",
     autoBrim: Boolean(optAutoBrim && optAutoBrim.checked),
+    hideLines: (optHideLines && optHideLines.value) || "off",
+    orcaUltra: Boolean(optOrcaUltra && optOrcaUltra.checked),
+    easySupports: Boolean(optEasySupports && optEasySupports.checked),
+    crispText: Boolean(optCrispText && optCrispText.checked),
     profile: selectedProfile(),
   };
 }
@@ -968,17 +978,7 @@ function renderResultCard(payload, outBuffer, record = true) {
     card.append(amsStrip);
   }
 
-  // NEW: Tall-part Brim Advisory Banner
-  if (brim && (brim.needed || brim.applied)) {
-    card.append(buildBrimPanel(brim));
-  }
-
-  // Print Time & Filament Estimates Comparison
-  if (res.estimates && res.estimates.profiles) {
-    card.append(buildEstimatesPanel(res.estimates, res.profile));
-  }
-
-  // 3D Print Cost & Selling Price Calculator (auto-filled from .3mf)
+  // Prepare pricing context (syncs standalone pricing view too)
   const pricingCtx = {
     filename: payload.filename || displayName,
     inspection: insp,
@@ -988,43 +988,18 @@ function renderResultCard(payload, outBuffer, record = true) {
   };
   latestPricingContext = pricingCtx;
   renderStandalonePricing();
-  card.append(
-    buildPricingPanel({
-      ...pricingCtx,
-      t,
-      getLang,
-      onOpenSheet: () => switchView("costs"),
-      onOpenCrm: () => switchView("crm"),
-    })
-  );
 
-  // AMS Material Compatibility Matrix
-  if (matRep && (matRep.slots || []).length > 0) {
-    card.append(buildMaterialPanel(matRep));
+  // Build tabbed panels to keep each result card clean and scannable
+  const tabDefs = [];
+
+  // Tab 1: Resumo (Brim, Warnings, Changes table, Diagnosed issues)
+  const summaryPane = el("div", "card-tab-panel");
+  if (res.preflight) {
+    summaryPane.append(buildPreflightPanel(res.preflight));
   }
-
-  // No-AMS Converter & Color Splitter
-  if (payload.noams && payload.noams.is_multicolor && outBuffer) {
-    card.append(buildNoAmsPanel(payload.noams, outBuffer, payload.filename || displayName));
+  if (brim && (brim.needed || brim.applied)) {
+    summaryPane.append(buildBrimPanel(brim));
   }
-
-  // Geometry & Nozzle Advisor
-  if (res.nozzle_advice) {
-    card.append(buildNozzlePanel(res.nozzle_advice));
-  }
-
-  // Parts & Height Calculator
-  const parts = visuals.parts || [];
-  if (parts.length > 0) {
-    card.append(buildPartsCalculator(parts));
-  }
-
-  // Orientation Analysis & Auto-Rotation
-  if (payload.orientation && (payload.orientation.parts || []).length > 0) {
-    card.append(buildOrientationPanel(payload.orientation));
-  }
-
-  // Warnings
   if (warnings.length > 0) {
     const warnBlock = el("div", "callout-block callout-block--warn");
     warnBlock.append(el("p", "callout-title", t("warningsTitle", { n: warnings.length })));
@@ -1033,10 +1008,8 @@ function renderResultCard(payload, outBuffer, record = true) {
       ul.append(el("li", "", w));
     }
     warnBlock.append(ul);
-    card.append(warnBlock);
+    summaryPane.append(warnBlock);
   }
-
-  // Changes table
   if (changes.length > 0) {
     const scroll = el("div", "table-scroll");
     const table = el("table", "changes-table");
@@ -1066,12 +1039,10 @@ function renderResultCard(payload, outBuffer, record = true) {
     }
     table.append(tbody);
     scroll.append(table);
-    card.append(scroll);
+    summaryPane.append(scroll);
   } else {
-    card.append(el("div", "empty-changes", t("noChanges")));
+    summaryPane.append(el("div", "empty-changes", t("noChanges")));
   }
-
-  // Collapsible diagnosed issues
   if (issues.length > 0) {
     const details = el("details", "issues-details");
     details.append(el("summary", "", t("diagnosedIssues", { n: issues.length })));
@@ -1080,12 +1051,231 @@ function renderResultCard(payload, outBuffer, record = true) {
       ul.append(el("li", "", issue));
     }
     details.append(ul);
-    card.append(details);
+    summaryPane.append(details);
+  }
+  tabDefs.push({ id: "summary", label: t("tabSummary"), badge: changes.length ? String(changes.length) : "", pane: summaryPane });
+
+  // Tab 2: Preview & Linhas (3D Slice Preview + Orientation)
+  const hasPreview = Boolean(payload.slice_preview && payload.slice_preview.data_url);
+  const hasOrient = Boolean(payload.orientation && (payload.orientation.parts || []).length > 0);
+  if (hasPreview || hasOrient) {
+    const previewPane = el("div", "card-tab-panel");
+    if (hasPreview) {
+      previewPane.append(buildSlicePreviewPanel(payload.slice_preview, displayName));
+    }
+    if (hasOrient) {
+      previewPane.append(buildOrientationPanel(payload.orientation));
+    }
+    tabDefs.push({ id: "preview", label: t("tabPreview"), badge: "", pane: previewPane });
+  }
+
+  // Tab 3: Dividir / Sem AMS (Always-visible Multipart Slicer + No-AMS)
+  if (outBuffer) {
+    const splitPane = el("div", "card-tab-panel");
+    splitPane.append(buildNoAmsPanel(payload.noams || {}, outBuffer, payload.filename || displayName, filaments));
+    tabDefs.push({ id: "split", label: t("tabSplit"), badge: "", pane: splitPane });
+  }
+
+  // Tab 4: Tempo & Bico (Estimates + Nozzle + Parts + Materials)
+  const parts = visuals.parts || [];
+  const hasTech = Boolean(
+    (res.estimates && res.estimates.profiles) ||
+      res.nozzle_advice ||
+      parts.length > 0 ||
+      (matRep && (matRep.slots || []).length > 0)
+  );
+  if (hasTech) {
+    const techPane = el("div", "card-tab-panel");
+    if (res.estimates && res.estimates.profiles) {
+      techPane.append(buildEstimatesPanel(res.estimates, res.profile));
+    }
+    if (res.nozzle_advice) {
+      techPane.append(buildNozzlePanel(res.nozzle_advice));
+    }
+    if (matRep && (matRep.slots || []).length > 0) {
+      techPane.append(buildMaterialPanel(matRep));
+    }
+    if (parts.length > 0) {
+      techPane.append(buildPartsCalculator(parts));
+    }
+    tabDefs.push({ id: "tech", label: t("tabTech"), badge: "", pane: techPane });
+  }
+
+  // Tab 5: Preço & Orçamento
+  const pricingPane = el("div", "card-tab-panel");
+  pricingPane.append(
+    buildPricingPanel({
+      ...pricingCtx,
+      t,
+      getLang,
+      onOpenSheet: () => switchView("costs"),
+      onOpenCrm: () => switchView("crm"),
+    })
+  );
+  tabDefs.push({ id: "pricing", label: t("tabPricing"), badge: "", pane: pricingPane });
+
+  // Render tab bar + active pane switcher
+  const tabBar = el("div", "card-tabs");
+  tabBar.setAttribute("role", "tablist");
+  const tabBtns = [];
+  for (let i = 0; i < tabDefs.length; i++) {
+    const def = tabDefs[i];
+    const btn = el("button", `card-tab-btn${i === 0 ? " is-active" : ""}`);
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", i === 0 ? "true" : "false");
+    btn.append(el("span", "", def.label));
+    if (def.badge) {
+      btn.append(el("span", "card-tab-badge", def.badge));
+    }
+    def.pane.hidden = i !== 0;
+    btn.addEventListener("click", () => {
+      for (let j = 0; j < tabDefs.length; j++) {
+        const isSel = j === i;
+        tabBtns[j].classList.toggle("is-active", isSel);
+        tabBtns[j].setAttribute("aria-selected", isSel ? "true" : "false");
+        tabDefs[j].pane.hidden = !isSel;
+      }
+    });
+    tabBtns.push(btn);
+    tabBar.append(btn);
+  }
+  card.append(tabBar);
+  for (const def of tabDefs) {
+    card.append(def.pane);
   }
 
   card.dataset.search = `${displayName} ${payload.filename || ""} ${insp.printer} ${insp.material} ${changes.map((c) => c.setting).join(" ")}`;
   resultsList.prepend(card);
   applyResultFilter();
+}
+
+function buildPreflightPanel(pf) {
+  const box = el("div", "preflight-bar");
+  const head = el("div", "preflight-head");
+  const scoreWrap = el("div", "preflight-score-wrap");
+
+  const tone =
+    pf.status === "action_needed"
+      ? "action"
+      : pf.status === "caution"
+      ? "caution"
+      : "ready";
+  const statusText =
+    pf.status === "action_needed"
+      ? t("preflightAction")
+      : pf.status === "caution"
+      ? t("preflightCaution")
+      : t("preflightReady");
+
+  scoreWrap.append(
+    el("span", `preflight-score-pill preflight-score-pill--${tone}`, `${pf.score}/100`),
+    el("span", "preflight-status-label", `${t("preflightTitle")} · ${statusText}`)
+  );
+  head.append(scoreWrap);
+  box.append(head);
+
+  const checks = pf.checks || [];
+  const flagged = checks.filter((c) => c.severity !== "ok");
+  const shown = flagged.length > 0 ? flagged : checks.slice(0, 2);
+  if (shown.length > 0) {
+    const ul = el("ul", "preflight-list");
+    for (const c of shown) {
+      const li = el("li", "preflight-item");
+      li.append(el("span", `preflight-dot preflight-dot--${c.severity || "ok"}`));
+      const txt = document.createElement("span");
+      txt.append(el("strong", "", `${c.title}: `), document.createTextNode(c.detail || ""));
+      li.append(txt);
+      ul.append(li);
+    }
+    box.append(ul);
+  }
+  return box;
+}
+
+function buildSlicePreviewPanel(sp, displayName) {
+  const panel = el("div", "slice-preview-panel");
+  const head = el("div", "panel-head-row");
+  const titleWrap = el("span", "panel-head-title");
+  titleWrap.append(el("span", "", t("slicePrevTitle")));
+  const metaRight = el(
+    "span",
+    "status-tag status-tag--neutral",
+    t("slicePrevLayers", { n: sp.layers || 0, h: sp.layer_height || 0.2 })
+  );
+  head.append(titleWrap, metaRight);
+  panel.append(head);
+
+  const grid = el("div", `slice-preview-grid${sp.before_data_url ? " is-compare" : ""}`);
+
+  function makeImgCard(label, url, sub) {
+    const box = el("div", "slice-preview-card");
+    const btn = el("button", "noams-preview-btn");
+    btn.type = "button";
+    btn.title = label;
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = label;
+    btn.append(img);
+    btn.addEventListener("click", () => openPreviewModal(`${label} · ${displayName}`, url));
+    const cap = el("div", "slice-preview-cap");
+    cap.append(el("strong", "", label));
+    if (sub) cap.append(el("span", "", sub));
+    box.append(btn, cap);
+    return box;
+  }
+
+  if (sp.before_data_url) {
+    const bSub =
+      sp.before_stair_step_pct != null
+        ? t("slicePrevStair", { p: sp.before_stair_step_pct })
+        : "";
+    grid.append(makeImgCard(t("slicePrevBefore"), sp.before_data_url, bSub));
+  }
+
+  const mainLabel = sp.before_data_url ? t("slicePrevAfter") : t("slicePrevCurrent");
+  const mainSub =
+    sp.hide_lines === "fuzzy"
+      ? t("slicePrevFuzzyOk")
+      : t("slicePrevStair", { p: sp.stair_step_pct ?? 0 });
+  grid.append(makeImgCard(mainLabel, sp.data_url, mainSub));
+  panel.append(grid);
+
+  if (loadedInputs.length > 0 && !isBusy) {
+    const actions = el("div", "noams-actions");
+    if (sp.hide_lines !== "smooth") {
+      const btnSmooth = el("button", "btn btn-secondary btn-sm", t("slicePrevBtnSmooth"));
+      btnSmooth.type = "button";
+      btnSmooth.addEventListener("click", () => {
+        if (optHideLines) optHideLines.value = "smooth";
+        rerunLoadedWithPaint();
+      });
+      actions.append(btnSmooth);
+    }
+    if (sp.hide_lines !== "fuzzy") {
+      const btnFuzzy = el("button", "btn btn-secondary btn-sm", t("slicePrevBtnFuzzy"));
+      btnFuzzy.type = "button";
+      btnFuzzy.addEventListener("click", () => {
+        if (optHideLines) optHideLines.value = "fuzzy";
+        rerunLoadedWithPaint();
+      });
+      actions.append(btnFuzzy);
+    }
+    if ((sp.stair_step_pct || 0) >= 8 && !(optAutoOrient && optAutoOrient.checked && optOrientGoal && optOrientGoal.value === "hide_lines")) {
+      const btnRot = el("button", "btn btn-primary btn-sm", t("slicePrevBtnRotate"));
+      btnRot.type = "button";
+      btnRot.addEventListener("click", () => {
+        if (optAutoOrient) optAutoOrient.checked = true;
+        if (optOrientGoal) optOrientGoal.value = "hide_lines";
+        rerunLoadedWithPaint();
+      });
+      actions.append(btnRot);
+    }
+    if (actions.children.length > 0) {
+      panel.append(actions);
+    }
+  }
+  return panel;
 }
 
 function buildBrimPanel(brim) {
@@ -1234,15 +1424,15 @@ function b64ToUint8(b64) {
   return out;
 }
 
-function buildNoAmsPanel(noamsInfo, sourceBuf, filename) {
+function buildNoAmsPanel(noamsInfo, sourceBuf, filename, filaments = []) {
   const panel = el("div", "noams-panel");
   const head = el("div", "panel-head-row");
   const titleWrap = el("span", "panel-head-title");
-  titleWrap.append(el("span", "", t("noamsTitle")));
+  titleWrap.append(el("span", "", t("cutTitle")));
 
   const groups = noamsInfo.color_groups || [];
   const swaps = noamsInfo.layer_swaps || [];
-  let badgeText = t("noamsSingleBadge");
+  let badgeText = t("cutBadge");
   if (noamsInfo.can_split_parts) {
     badgeText = t("noamsSplitBadge", { n: groups.length });
   } else if (swaps.length > 0) {
@@ -1251,13 +1441,261 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename) {
   head.append(titleWrap, el("span", "status-tag status-tag--ok", badgeText));
   panel.append(head);
 
-  panel.append(
-    el("p", "noams-desc", noamsInfo.can_split_parts ? t("noamsSplitDesc") : t("noamsPaintedDesc"))
-  );
+  panel.append(el("p", "noams-desc", t("cutDesc")));
+
+  function makeGuideBox(steps) {
+    const box = el("div", "noams-guide-box");
+    box.append(el("strong", "", t("noamsHowTitle")));
+    const ul = el("ul", "noams-guide-list");
+    for (const s of steps) {
+      ul.append(el("li", "", s));
+    }
+    box.append(ul);
+    return box;
+  }
+
+  // Always-visible Section 1: Planar Cut into N Parts (Z / X / Y)
+  const cutRow = el("div", "noams-actions");
+  const axisLabel = el("label", "paint-select-group");
+  axisLabel.append(el("span", "", t("cutAxis")));
+  const axisSel = document.createElement("select");
+  axisSel.className = "axis-select";
+  for (const [val, labelKey] of [
+    ["z", "cutAxisZ"],
+    ["x", "cutAxisX"],
+    ["y", "cutAxisY"],
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = t(labelKey);
+    axisSel.append(opt);
+  }
+  axisLabel.append(axisSel);
+
+  const countLabel = el("label", "paint-select-group");
+  countLabel.append(el("span", "", t("cutParts")));
+  const countSel = document.createElement("select");
+  countSel.className = "axis-select";
+  for (const n of [2, 3, 4, 5, 6]) {
+    const opt = document.createElement("option");
+    opt.value = String(n);
+    opt.textContent = `${n}`;
+    countSel.append(opt);
+  }
+  countLabel.append(countSel);
+
+  const noAmsCheckLabel = el("label", "option-toggle");
+  const noAmsCb = document.createElement("input");
+  noAmsCb.type = "checkbox";
+  noAmsCb.checked = Boolean(noamsInfo.is_multicolor);
+  noAmsCheckLabel.append(noAmsCb, el("span", "", t("cutRemoveAms")));
+
+  const cutBtn = el("button", "btn btn-primary btn-sm", t("cutBtn", { n: 2 }));
+  cutBtn.type = "button";
+  countSel.addEventListener("change", () => {
+    cutBtn.textContent = t("cutBtn", { n: countSel.value });
+  });
+
+  const plaqueBtn = el("button", "btn btn-secondary btn-sm", t("plaqueBtn"));
+  plaqueBtn.type = "button";
+
+  cutRow.append(axisLabel, countLabel, noAmsCheckLabel, cutBtn, plaqueBtn);
+  panel.append(cutRow);
 
   const actionsRow = el("div", "noams-actions");
   const filesOut = el("div", "noams-files-list");
   filesOut.hidden = true;
+
+  cutBtn.addEventListener("click", async () => {
+    cutBtn.disabled = true;
+    const origText = cutBtn.textContent;
+    cutBtn.textContent = t("noamsWorking");
+    try {
+      const nParts = Number(countSel.value) || 2;
+      const ax = axisSel.value || "z";
+      const copy = sourceBuf.slice(0);
+      const { payload } = await sendJob(
+        {
+          type: "noams_cut",
+          filename,
+          buffer: copy,
+          partsCount: nParts,
+          axis: ax,
+          noAms: noAmsCb.checked,
+        },
+        [copy]
+      );
+      if (payload && payload.status === "ok" && Array.isArray(payload.files) && payload.files.length > 0) {
+        filesOut.replaceChildren();
+        filesOut.append(
+          makeGuideBox([
+            t("cutGuide1", { n: payload.files.length, ax: ax.toUpperCase() }),
+            t("cutGuide2"),
+            t("cutGuide3"),
+          ])
+        );
+        const builtUrls = [];
+        const cardsGrid = el("div", "noams-cards-grid");
+        for (const f of payload.files) {
+          const bytes = b64ToUint8(f.b64);
+          const url = URL.createObjectURL(new Blob([bytes], { type: "model/3mf" }));
+          downloadables.push({ filename: f.filename, url });
+          builtUrls.push({ filename: f.filename, url });
+
+          const cardEl = el("div", "noams-split-card");
+          if (f.preview_data_url) {
+            const prevBtn = el("button", "noams-preview-btn");
+            prevBtn.type = "button";
+            prevBtn.title = f.filename;
+            const img = document.createElement("img");
+            img.src = f.preview_data_url;
+            img.alt = f.filename;
+            prevBtn.append(img);
+            prevBtn.addEventListener("click", () =>
+              openPreviewModal(
+                `${t("cutPartLabel", { i: f.part_index, n: f.total_parts, ax: f.axis })} · ${f.filename}`,
+                f.preview_data_url
+              )
+            );
+            cardEl.append(prevBtn);
+          }
+
+          const bodyEl = el("div", "noams-split-body");
+          const metaRow = el("div", "noams-file-info");
+          const dot = el("span", f.color ? "ams-dot" : "ams-dot ams-dot--unknown");
+          if (f.color) dot.style.backgroundColor = f.color;
+          metaRow.append(
+            dot,
+            el("span", "part-tag", t("cutPartLabel", { i: f.part_index, n: f.total_parts, ax: f.axis }))
+          );
+          const nameEl = el("div", "noams-file-name", f.filename);
+          nameEl.title = f.filename;
+          bodyEl.append(metaRow, nameEl);
+          if (f.dims && (f.dims.x || f.dims.y || f.dims.z)) {
+            bodyEl.append(el("div", "noams-dims", `${f.dims.x} × ${f.dims.y} × ${f.dims.z} mm`));
+          }
+          const dlBtn = el("button", "btn btn-secondary btn-sm noams-card-dl", t("btnDownload"));
+          dlBtn.type = "button";
+          dlBtn.addEventListener("click", () => triggerDownload(url, f.filename));
+          bodyEl.append(dlBtn);
+          cardEl.append(bodyEl);
+          cardsGrid.append(cardEl);
+        }
+        filesOut.append(cardsGrid);
+        if (builtUrls.length > 1) {
+          const allBtn = el(
+            "button",
+            "btn btn-primary btn-sm noams-dl-all",
+            t("cutDownloadAll", { n: builtUrls.length })
+          );
+          allBtn.type = "button";
+          allBtn.addEventListener("click", () => {
+            builtUrls.forEach((item, idx) => {
+              setTimeout(() => triggerDownload(item.url, item.filename), idx * 180);
+            });
+          });
+          filesOut.append(allBtn);
+        }
+        filesOut.hidden = false;
+      }
+    } finally {
+      cutBtn.disabled = false;
+      cutBtn.textContent = origText;
+    }
+  });
+
+  plaqueBtn.addEventListener("click", async () => {
+    plaqueBtn.disabled = true;
+    const origText = plaqueBtn.textContent;
+    plaqueBtn.textContent = t("noamsWorking");
+    try {
+      const copy = sourceBuf.slice(0);
+      const { payload } = await sendJob(
+        {
+          type: "noams_plaque",
+          filename,
+          buffer: copy,
+          noAms: noAmsCb.checked,
+        },
+        [copy]
+      );
+      if (payload && payload.status === "ok" && Array.isArray(payload.files) && payload.files.length > 0) {
+        const first = payload.files[0];
+        filesOut.replaceChildren();
+        filesOut.append(
+          makeGuideBox([
+            t("plaqueGuide1", { face: first.face || "+X", mm: first.thickness_mm || 3 }),
+            t("plaqueGuide2"),
+            t("plaqueGuide3"),
+          ])
+        );
+        const builtUrls = [];
+        const cardsGrid = el("div", "noams-cards-grid");
+        for (const f of payload.files) {
+          const bytes = b64ToUint8(f.b64);
+          const url = URL.createObjectURL(new Blob([bytes], { type: "model/3mf" }));
+          downloadables.push({ filename: f.filename, url });
+          builtUrls.push({ filename: f.filename, url });
+
+          const cardEl = el("div", "noams-split-card");
+          if (f.preview_data_url) {
+            const prevBtn = el("button", "noams-preview-btn");
+            prevBtn.type = "button";
+            prevBtn.title = f.filename;
+            const img = document.createElement("img");
+            img.src = f.preview_data_url;
+            img.alt = f.filename;
+            prevBtn.append(img);
+            prevBtn.addEventListener("click", () => openPreviewModal(f.filename, f.preview_data_url));
+            cardEl.append(prevBtn);
+          }
+
+          const bodyEl = el("div", "noams-split-body");
+          const metaRow = el("div", "noams-file-info");
+          metaRow.append(
+            el("span", "part-tag", f.role === "name_plaque" ? "Placa Face-Up (+Z)" : "Corpo Principal"),
+            el("span", "part-tag", `${f.material}`)
+          );
+          const nameEl = el("div", "noams-file-name", f.filename);
+          nameEl.title = f.filename;
+          bodyEl.append(metaRow, nameEl);
+
+          if (f.dims && (f.dims.x || f.dims.y || f.dims.z)) {
+            bodyEl.append(
+              el("div", "noams-dims", `${f.dims.x} × ${f.dims.y} × ${f.dims.z} mm`)
+            );
+          }
+
+          const dlBtn = el("button", "btn btn-secondary btn-sm noams-card-dl", t("btnDownload"));
+          dlBtn.type = "button";
+          dlBtn.addEventListener("click", () => triggerDownload(url, f.filename));
+          bodyEl.append(dlBtn);
+
+          cardEl.append(bodyEl);
+          cardsGrid.append(cardEl);
+        }
+        filesOut.append(cardsGrid);
+        if (builtUrls.length > 1) {
+          const allBtn = el(
+            "button",
+            "btn btn-primary btn-sm noams-dl-all",
+            t("cutDownloadAll", { n: builtUrls.length })
+          );
+          allBtn.type = "button";
+          allBtn.addEventListener("click", () => {
+            builtUrls.forEach((item, idx) => {
+              setTimeout(() => triggerDownload(item.url, item.filename), idx * 180);
+            });
+          });
+          filesOut.append(allBtn);
+        }
+        filesOut.hidden = false;
+      }
+    } finally {
+      plaqueBtn.disabled = false;
+      plaqueBtn.textContent = origText;
+    }
+  });
 
   if (noamsInfo.can_split_parts) {
     const splitBtn = el("button", "btn btn-primary btn-sm", t("noamsSplitBtn", { n: groups.length }));
@@ -1274,6 +1712,9 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename) {
         );
         if (payload && payload.status === "ok" && Array.isArray(payload.files) && payload.files.length > 0) {
           filesOut.replaceChildren();
+          filesOut.append(
+            makeGuideBox([t("noamsHowSplit1"), t("noamsHowSplit2"), t("noamsHowSplit3")])
+          );
           const builtUrls = [];
           const cardsGrid = el("div", "noams-cards-grid");
           for (const f of payload.files) {
@@ -1350,30 +1791,100 @@ function buildNoAmsPanel(noamsInfo, sourceBuf, filename) {
     actionsRow.append(splitBtn);
   }
 
-  const singleBtn = el("button", "btn btn-secondary btn-sm", t("noamsSingleBtn"));
-  singleBtn.type = "button";
-  singleBtn.addEventListener("click", async () => {
-    singleBtn.disabled = true;
-    const origText = singleBtn.textContent;
-    singleBtn.textContent = t("noamsWorking");
-    try {
-      const copy = sourceBuf.slice(0);
-      const { payload, buffer } = await sendJob(
-        { type: "noams_single", filename, buffer: copy, slot: 1 },
-        [copy]
-      );
-      if (payload && payload.status === "ok" && buffer) {
-        const url = URL.createObjectURL(new Blob([buffer], { type: "model/3mf" }));
-        downloadables.push({ filename: payload.filename, url });
-        triggerDownload(url, payload.filename);
+  if (noamsInfo.is_multicolor) {
+    // Slot/color picker for 1-color No-AMS conversion
+    const slotChoices = filaments.length > 0 ? filaments : groups.map((g) => ({ slot: g.slot, type: g.material, color: g.color }));
+    let slotSelect = null;
+    if (slotChoices.length > 1) {
+      const slotLabel = el("label", "paint-select-group");
+      slotLabel.append(el("span", "", t("noamsPickColor")));
+      slotSelect = document.createElement("select");
+      slotSelect.className = "axis-select";
+      for (const f of slotChoices) {
+        const opt = document.createElement("option");
+        opt.value = String(f.slot);
+        opt.textContent = `#${f.slot} ${f.type || "PLA"}${f.color ? ` (${f.color})` : ""}`;
+        slotSelect.append(opt);
       }
-    } finally {
-      singleBtn.disabled = false;
-      singleBtn.textContent = origText;
+      slotLabel.append(slotSelect);
+      actionsRow.append(slotLabel);
     }
-  });
-  actionsRow.append(singleBtn);
-  panel.append(actionsRow, filesOut);
+
+    const singleBtn = el("button", "btn btn-secondary btn-sm", t("noamsSingleBtn"));
+    singleBtn.type = "button";
+    singleBtn.addEventListener("click", async () => {
+      singleBtn.disabled = true;
+      const origText = singleBtn.textContent;
+      singleBtn.textContent = t("noamsWorking");
+      try {
+        const chosenSlot = slotSelect ? Number(slotSelect.value) || 1 : 1;
+        const copy = sourceBuf.slice(0);
+        const { payload, buffer } = await sendJob(
+          { type: "noams_single", filename, buffer: copy, slot: chosenSlot },
+          [copy]
+        );
+        if (payload && payload.status === "ok" && buffer) {
+          const url = URL.createObjectURL(new Blob([buffer], { type: "model/3mf" }));
+          downloadables.push({ filename: payload.filename, url });
+
+          filesOut.replaceChildren();
+          const wrap = el("div", "noams-single-preview-wrap");
+
+          const cardEl = el("div", "noams-split-card");
+          if (payload.preview_data_url) {
+            const prevBtn = el("button", "noams-preview-btn");
+            prevBtn.type = "button";
+            prevBtn.title = payload.filename;
+            const img = document.createElement("img");
+            img.src = payload.preview_data_url;
+            img.alt = payload.filename;
+            prevBtn.append(img);
+            prevBtn.addEventListener("click", () =>
+              openPreviewModal(payload.filename, payload.preview_data_url)
+            );
+            cardEl.append(prevBtn);
+          }
+          const bodyEl = el("div", "noams-split-body");
+          const metaRow = el("div", "noams-file-info");
+          const dot = el("span", payload.color ? "ams-dot" : "ams-dot ams-dot--unknown");
+          if (payload.color) dot.style.backgroundColor = payload.color;
+          metaRow.append(
+            dot,
+            el("span", "part-tag", `1 cor · ${payload.material || "PLA"}`),
+            el("span", "part-tag", formatBytes(payload.size))
+          );
+          const nameEl = el("div", "noams-file-name", payload.filename);
+          nameEl.title = payload.filename;
+          bodyEl.append(metaRow, nameEl);
+          if (payload.dims && (payload.dims.x || payload.dims.y || payload.dims.z)) {
+            bodyEl.append(
+              el("div", "noams-dims", `${payload.dims.x} × ${payload.dims.y} × ${payload.dims.z} mm`)
+            );
+          }
+          const dlBtn = el("button", "btn btn-primary btn-sm noams-card-dl", t("btnDownload"));
+          dlBtn.type = "button";
+          dlBtn.addEventListener("click", () => triggerDownload(url, payload.filename));
+          bodyEl.append(dlBtn);
+          cardEl.append(bodyEl);
+
+          wrap.append(
+            cardEl,
+            makeGuideBox([t("noamsHowSingle1"), t("noamsHowSingle2"), t("noamsHowSingle3")])
+          );
+          filesOut.append(wrap);
+          filesOut.hidden = false;
+        }
+      } finally {
+        singleBtn.disabled = false;
+        singleBtn.textContent = origText;
+      }
+    });
+    actionsRow.append(singleBtn);
+  }
+  if (actionsRow.children.length > 0) {
+    panel.append(actionsRow);
+  }
+  panel.append(filesOut);
 
   if (swaps.length > 0) {
     const swapsWrap = el("div", "noams-swaps-box");
@@ -1951,20 +2462,21 @@ if (resultFilter) {
 }
 
 const viewOptimizer = document.getElementById("view-optimizer");
+const viewPricing = document.getElementById("view-pricing");
 const viewCostsSheet = document.getElementById("view-costs-sheet");
 const viewCrm = document.getElementById("view-crm");
-const viewInventory = document.getElementById("view-inventory");
-const viewFinance = document.getElementById("view-finance");
+const viewSpools = document.getElementById("view-spools");
 const viewQuotes = document.getElementById("view-quotes");
-const viewUtilities = document.getElementById("view-utilities");
 const viewConsignment = document.getElementById("view-consignment");
+const viewFinance = document.getElementById("view-finance");
+const viewUtilities = document.getElementById("view-utilities");
 const costsSheetMount = document.getElementById("costs-sheet-mount");
 const crmMount = document.getElementById("crm-mount");
-const inventoryMount = document.getElementById("inventory-mount");
-const financeMount = document.getElementById("finance-mount");
+const spoolsMount = document.getElementById("spools-mount");
 const quotesMount = document.getElementById("quotes-mount");
-const utilitiesMount = document.getElementById("utilities-mount");
 const consignmentMount = document.getElementById("consignment-mount");
+const financeMount = document.getElementById("finance-mount");
+const utilitiesMount = document.getElementById("utilities-mount");
 const standalonePricingMount = document.getElementById("standalone-pricing-mount");
 
 let activeView = "optimizer";
@@ -2019,10 +2531,36 @@ function renderCrmView() {
   );
 }
 
-function renderInventoryView() {
-  if (!inventoryMount) return;
-  inventoryMount.replaceChildren(
-    buildInventoryView({
+function renderSpoolsView() {
+  if (!spoolsMount) return;
+  spoolsMount.replaceChildren(
+    buildSpoolsView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => {
+        renderStandalonePricing();
+      },
+    })
+  );
+}
+
+function renderQuotesView() {
+  if (!quotesMount) return;
+  quotesMount.replaceChildren(
+    buildQuotesView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+function renderConsignmentView() {
+  if (!consignmentMount) return;
+  consignmentMount.replaceChildren(
+    buildConsignmentView({
       t,
       getLang,
       onBack: () => switchView("optimizer"),
@@ -2043,18 +2581,6 @@ function renderFinanceView() {
   );
 }
 
-function renderQuotesView() {
-  if (!quotesMount) return;
-  quotesMount.replaceChildren(
-    buildQuotesView({
-      t,
-      getLang,
-      onBack: () => switchView("optimizer"),
-      onDataChanged: () => renderStandalonePricing(),
-    })
-  );
-}
-
 function renderUtilitiesView() {
   if (!utilitiesMount) return;
   utilitiesMount.replaceChildren(
@@ -2066,76 +2592,88 @@ function renderUtilitiesView() {
   );
 }
 
-function renderConsignmentView() {
-  if (!consignmentMount) return;
-  consignmentMount.replaceChildren(
-    buildConsignmentView({
-      t,
-      getLang,
-      onBack: () => switchView("optimizer"),
-      onDataChanged: () => renderStandalonePricing(),
-    })
-  );
-}
-
-const VALID_VIEWS = new Set(["optimizer", "costs", "crm", "inventory", "finance", "quotes", "utilities", "consignment"]);
+const VALID_VIEWS = new Set([
+  "optimizer",
+  "pricing",
+  "costs",
+  "crm",
+  "spools",
+  "quotes",
+  "consignment",
+  "finance",
+  "utilities",
+]);
 
 function rerenderActiveSubView() {
-  if (activeView === "costs") renderCostsSheet();
+  if (activeView === "pricing") renderStandalonePricing();
+  else if (activeView === "costs") renderCostsSheet();
   else if (activeView === "crm") renderCrmView();
-  else if (activeView === "inventory") renderInventoryView();
-  else if (activeView === "finance") renderFinanceView();
+  else if (activeView === "spools") renderSpoolsView();
   else if (activeView === "quotes") renderQuotesView();
-  else if (activeView === "utilities") renderUtilitiesView();
   else if (activeView === "consignment") renderConsignmentView();
+  else if (activeView === "finance") renderFinanceView();
+  else if (activeView === "utilities") renderUtilitiesView();
 }
 
 function switchView(view) {
   activeView = VALID_VIEWS.has(view) ? view : "optimizer";
   if (viewOptimizer) viewOptimizer.hidden = activeView !== "optimizer";
+  if (viewPricing) viewPricing.hidden = activeView !== "pricing";
   if (viewCostsSheet) viewCostsSheet.hidden = activeView !== "costs";
   if (viewCrm) viewCrm.hidden = activeView !== "crm";
-  if (viewInventory) viewInventory.hidden = activeView !== "inventory";
-  if (viewFinance) viewFinance.hidden = activeView !== "finance";
+  if (viewSpools) viewSpools.hidden = activeView !== "spools";
   if (viewQuotes) viewQuotes.hidden = activeView !== "quotes";
-  if (viewUtilities) viewUtilities.hidden = activeView !== "utilities";
   if (viewConsignment) viewConsignment.hidden = activeView !== "consignment";
+  if (viewFinance) viewFinance.hidden = activeView !== "finance";
+  if (viewUtilities) viewUtilities.hidden = activeView !== "utilities";
 
   if (activeView !== "optimizer") {
     rerenderActiveSubView();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
-  for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
+  for (const item of document.querySelectorAll(".topnav .nav-item")) {
     const targetView =
       item.getAttribute("data-open-view") ||
-      (item.getAttribute("data-open-sheet") === "true"
-        ? "costs"
-        : item.getAttribute("data-open-crm") === "true"
-          ? "crm"
-          : "");
-    if (activeView !== "optimizer") {
-      item.classList.toggle("is-active", targetView === activeView);
-    } else if (targetView) {
-      item.classList.remove("is-active");
-    }
+      (item.getAttribute("data-open-pricing") === "true"
+        ? "pricing"
+        : item.getAttribute("data-open-sheet") === "true"
+          ? "costs"
+          : item.getAttribute("data-open-crm") === "true"
+            ? "crm"
+            : item.getAttribute("data-open-spools") === "true"
+              ? "spools"
+              : "optimizer");
+    item.classList.toggle("is-active", targetView === activeView);
   }
 }
 
-for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
+for (const navItem of document.querySelectorAll(".topnav .nav-item")) {
   navItem.addEventListener("click", (e) => {
+    e.preventDefault();
     const targetView =
       navItem.getAttribute("data-open-view") ||
-      (navItem.getAttribute("data-open-sheet") === "true"
-        ? "costs"
-        : navItem.getAttribute("data-open-crm") === "true"
-          ? "crm"
-          : "");
-    if (targetView) {
-      e.preventDefault();
-      switchView(targetView);
-    } else if (activeView !== "optimizer") {
-      switchView("optimizer");
+      (navItem.getAttribute("data-open-pricing") === "true"
+        ? "pricing"
+        : navItem.getAttribute("data-open-sheet") === "true"
+          ? "costs"
+          : navItem.getAttribute("data-open-crm") === "true"
+            ? "crm"
+            : navItem.getAttribute("data-open-spools") === "true"
+              ? "spools"
+              : "optimizer");
+    switchView(targetView);
+    if (targetView === "optimizer") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
+  });
+}
+
+const brandHomeLink = document.getElementById("brand-home-link");
+if (brandHomeLink) {
+  brandHomeLink.addEventListener("click", (e) => {
+    e.preventDefault();
+    switchView("optimizer");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   });
 }
 
@@ -2145,7 +2683,7 @@ for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
     if (next && next !== getLang()) {
       setLang(next);
       renderStandalonePricing();
-      rerenderActiveSubView();
+      if (activeView !== "pricing") rerenderActiveSubView();
       if (renderedResults.length > 0) {
         rerenderAllCards();
       } else {

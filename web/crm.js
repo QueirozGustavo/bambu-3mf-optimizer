@@ -444,13 +444,17 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
       }
       tr.append(tdPart);
 
-      tr.append(
-        el(
-          "td",
-          "crm-mono",
-          `${o.material} · ${Number(o.weightG || 0).toFixed(0)}g · ${o.qty}x`
-        )
+      const tdSpec = el("td", "crm-mono");
+      tdSpec.append(
+        el("div", "", `${o.material} · ${Number(o.weightG || 0).toFixed(0)}g · ${o.qty}x`)
       );
+      if (o.spoolLabel) {
+        const deductedNote = o.stockDeducted
+          ? ` · ${t("crmStockDeducted", { g: Math.round((Number(o.weightG) || 0) * Math.max(1, Number(o.qty) || 1)) })}`
+          : "";
+        tdSpec.append(el("div", "crm-sub-cell", `${o.spoolLabel}${deductedNote}`));
+      }
+      tr.append(tdSpec);
       const tdTotal = el("td", "crm-mono crm-strong");
       tdTotal.append(el("div", "", fmtBRL(o.total, lang)));
       const payBtn = el(

@@ -47,6 +47,10 @@ def _run(files: list[Path], args) -> tuple[list, int]:
                     analyze_geometry=not args.no_geometry,
                     profile=args.profile,
                     auto_brim=args.auto_brim,
+                    hide_lines=args.hide_lines,
+                    orca_ultra=args.orca_ultra,
+                    easy_supports=args.easy_supports,
+                    crisp_text=args.crisp_text,
                 )
             )
         except NotBambuProject as exc:
@@ -98,6 +102,27 @@ def main(argv: list[str] | None = None) -> int:
         choices=list(PROFILES.keys()),
         default="quality",
         help="print focus profile (default: quality); every profile keeps core bed-slinger safety guardrails",
+    )
+    parser.add_argument(
+        "--hide-lines",
+        choices=("off", "smooth", "fuzzy"),
+        default="off",
+        help="hide visible print lines: smooth (0.12mm + scarf seam + arcs + ironing) or fuzzy (subtle matte fuzzy skin)",
+    )
+    parser.add_argument(
+        "--orca-ultra",
+        action="store_true",
+        help="apply OrcaSlicer Wiki best practices (Inner/Outer/Inner walls, Precise Wall, Scarf Seam, Wipe Before External, Small Area Flow, Overhang Slowdown)",
+    )
+    parser.add_argument(
+        "--easy-supports",
+        action="store_true",
+        help="prioritize effortless hand removal of supports (+0.02mm Z-gap, 0.25mm interface spacing, 0.45mm XY distance)",
+    )
+    parser.add_argument(
+        "--crisp-text",
+        action="store_true",
+        help="optimize for legible embossed/engraved names and logos (Arachne, 0.36mm lines, 0.12mm layers, 45mm/s outer wall, ironing)",
     )
     parser.add_argument("--auto-brim", action="store_true",
                         help="automatically apply outer brim (5-8 mm) when tall/slender parts are detected")

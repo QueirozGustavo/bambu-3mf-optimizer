@@ -731,6 +731,7 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
     steep_overhang = 0.0
     front_overhang = 0.0
     bed_contact = 0.0
+    stair_area = 0.0
 
     for area, rz, rnz, is_front in rotated:
         if rnz < -0.94 and rz <= bed_z:
@@ -741,6 +742,8 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
                 steep_overhang += area
             if is_front:
                 front_overhang += area
+        elif 0.30 < rnz < 0.96:
+            stair_area += area
 
     height = max(0.0, zmax - zmin)
     size_x = max(0.0, xmax - xmin)
@@ -755,6 +758,14 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
             + max(0.0, slenderness - 3.5) * 40.0
             - min(bed_contact, total_area * 0.25) * 0.35
         )
+    elif goal == "hide_lines":
+        score = (
+            stair_area * 4.2
+            + overhang * 1.1
+            + steep_overhang * 0.9
+            + max(0.0, slenderness - 3.5) * 45.0
+            - min(bed_contact, total_area * 0.30) * 0.45
+        )
     else:
         score = (
             overhang * 1.5
@@ -768,6 +779,7 @@ def _score_orientation(tris_data: list, R: tuple, goal: str, total_area: float) 
         "score": score,
         "overhang_area": round(overhang, 1),
         "front_overhang_area": round(front_overhang, 1),
+        "stair_area": round(stair_area, 1),
         "bed_contact": round(bed_contact, 1),
         "height": round(height, 1),
         "size_x": round(size_x, 1),
@@ -1114,6 +1126,10 @@ def optimize_bytes(
     orient_goal: str = "hide_front",
     profile: str = "quality",
     auto_brim: bool = False,
+    hide_lines: str = "off",
+    orca_ultra: bool = False,
+    easy_supports: bool = False,
+    crisp_text: bool = False,
 ):
     safe_name = Path(filename).name or "project.3mf"
     if safe_name.lower().endswith(".gcode.3mf"):
@@ -1146,6 +1162,10 @@ def optimize_bytes(
                 analyze_geometry=bool(analyze_geometry),
                 profile=str(profile or "quality"),
                 auto_brim=bool(auto_brim),
+                hide_lines=str(hide_lines or "off"),
+                orca_ultra=bool(orca_ultra),
+                easy_supports=bool(easy_supports),
+                crisp_text=bool(crisp_text),
             )
         except NotBambuProject as exc:
             return (
@@ -1252,12 +1272,45 @@ def optimize_bytes(
 
         visuals = _extract_visuals(visual_source, used_filaments, parts_list)
         noams_info = None
+        slice_preview = None
         try:
             with zipfile.ZipFile(visual_source) as zf_noams:
                 cfg_noams = json.loads(zf_noams.read(PROJECT_SETTINGS).decode("utf-8-sig"))
                 noams_info = noams.analyze_noams(zf_noams, cfg_noams)
         except Exception:
             noams_info = None
+
+        if analyze_geometry:
+            try:
+                first_hex = None
+                for f_item in visuals.get("filaments", []):
+                    if f_item.get("used") and f_item.get("color"):
+                        first_hex = f_item["color"]
+                        break
+                preview_src_bytes = out_bytes if out_bytes is not None else raw
+                sp_png, sp_metrics = noams.render_slice_preview_png(
+                    preview_src_bytes,
+                    hex_color=first_hex,
+                    layer_height=float(result.inspection.layer_height or 0.2),
+                    highlight_lines=(str(hide_lines or "off") != "fuzzy"),
+                )
+                slice_preview = {
+                    "data_url": "data:image/png;base64," + base64.b64encode(sp_png).decode("ascii"),
+                    "before_data_url": None,
+                    "hide_lines": str(hide_lines or "off"),
+                    **sp_metrics,
+                }
+                if orient_report and orient_report.get("applied"):
+                    b_png, b_metrics = noams.render_slice_preview_png(
+                        raw,
+                        hex_color=first_hex,
+                        layer_height=float(result.inspection.layer_height or 0.2),
+                        highlight_lines=True,
+                    )
+                    slice_preview["before_data_url"] = "data:image/png;base64," + base64.b64encode(b_png).decode("ascii")
+                    slice_preview["before_stair_step_pct"] = b_metrics.get("stair_step_pct")
+            except Exception:
+                slice_preview = None
 
         payload = to_dict(result)
         payload["source"] = safe_name
@@ -1278,6 +1331,7 @@ def optimize_bytes(
                 "paint": paint_report,
                 "orientation": orient_report,
                 "noams": noams_info,
+                "slice_preview": slice_preview,
                 "result": payload,
             }),
             out_bytes,
@@ -1293,8 +1347,36 @@ def noams_single_bytes(filename: str, data, slot: int = 1):
         stem = stem[:-10]
     out_bytes = noams.convert_single_color(bytes(data), slot=int(slot or 1))
     out_name = stem + "_noams_1cor.3mf"
+    col = None
+    mat = "PLA"
+    try:
+        with zipfile.ZipFile(io.BytesIO(out_bytes)) as zf_out:
+            cfg_out = json.loads(zf_out.read(PROJECT_SETTINGS).decode("utf-8-sig"))
+            ft = cfg_out.get("filament_type")
+            fc = cfg_out.get("filament_colour")
+            if isinstance(ft, list) and ft:
+                mat = str(ft[0])
+            elif ft:
+                mat = str(ft)
+            if isinstance(fc, list) and fc:
+                col = _normalize_hex(fc[0])
+            elif fc:
+                col = _normalize_hex(fc)
+    except Exception:
+        pass
+    preview_png, dims = noams.render_split_preview_png(out_bytes, hex_color=col)
+    preview_url = "data:image/png;base64," + base64.b64encode(preview_png).decode("ascii")
     return (
-        json.dumps({"status": "ok", "filename": out_name, "size": len(out_bytes)}),
+        json.dumps({
+            "status": "ok",
+            "filename": out_name,
+            "size": len(out_bytes),
+            "slot": int(slot or 1),
+            "color": col,
+            "material": mat,
+            "dims": dims,
+            "preview_data_url": preview_url,
+        }),
         out_bytes,
     )
 
@@ -1311,6 +1393,61 @@ def noams_split_bytes(filename: str, data):
             "material": item["material"],
             "part_count": item["part_count"],
             "part_names": item["part_names"],
+            "filename": item["filename"],
+            "dims": item.get("dims"),
+            "preview_data_url": ("data:image/png;base64," + preview_b64) if preview_b64 else "",
+            "size": len(item["bytes"]),
+            "b64": base64.b64encode(item["bytes"]).decode("ascii"),
+        })
+    return json.dumps({"status": "ok", "files": files})
+
+
+def noams_cut_bytes(filename: str, data, parts_count: int = 2, axis: str = "z", no_ams: bool = False):
+    safe_name = Path(filename).name or "project.3mf"
+    items = noams.cut_into_multiparts(
+        bytes(data),
+        parts_count=int(parts_count or 2),
+        axis=str(axis or "z"),
+        source_filename=safe_name,
+        no_ams=bool(no_ams),
+    )
+    files = []
+    for item in items:
+        preview_b64 = base64.b64encode(item["preview_png"]).decode("ascii") if item.get("preview_png") else ""
+        files.append({
+            "part_index": item["part_index"],
+            "total_parts": item["total_parts"],
+            "axis": item["axis"],
+            "color": item["color"],
+            "material": item["material"],
+            "filename": item["filename"],
+            "dims": item.get("dims"),
+            "preview_data_url": ("data:image/png;base64," + preview_b64) if preview_b64 else "",
+            "size": len(item["bytes"]),
+            "b64": base64.b64encode(item["bytes"]).decode("ascii"),
+        })
+    return json.dumps({"status": "ok", "files": files})
+
+
+def noams_plaque_bytes(filename: str, data, no_ams: bool = False):
+    safe_name = Path(filename).name or "project.3mf"
+    items = noams.split_name_plaque(
+        bytes(data),
+        source_filename=safe_name,
+        no_ams=bool(no_ams),
+    )
+    files = []
+    for item in items:
+        preview_b64 = base64.b64encode(item["preview_png"]).decode("ascii") if item.get("preview_png") else ""
+        files.append({
+            "part_index": item["part_index"],
+            "total_parts": item["total_parts"],
+            "role": item.get("role", ""),
+            "face": item.get("face", "+X"),
+            "thickness_mm": item.get("thickness_mm", 3.0),
+            "axis": item["axis"],
+            "color": item["color"],
+            "material": item["material"],
             "filename": item["filename"],
             "dims": item.get("dims"),
             "preview_data_url": ("data:image/png;base64," + preview_b64) if preview_b64 else "",
@@ -1715,6 +1852,48 @@ self.addEventListener("message", async (event) => {
         payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
       });
     }
+    return;
+  }
+
+  if (msg.type === "noams_cut") {
+    const { id, filename, buffer, partsCount, axis, noAms } = msg;
+    try {
+      const pyodide = await ensurePyodide();
+      const fn = pyodide.globals.get("noams_cut_bytes");
+      const jsonText = fn(
+        filename,
+        new Uint8Array(buffer),
+        Number(partsCount || 2),
+        String(axis || "z"),
+        Boolean(noAms)
+      );
+      fn.destroy();
+      self.postMessage({ type: "result", id, payload: JSON.parse(jsonText), buffer: null });
+    } catch (err) {
+      self.postMessage({
+        type: "result",
+        id,
+        payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return;
+  }
+
+  if (msg.type === "noams_plaque") {
+    const { id, filename, buffer, noAms } = msg;
+    try {
+      const pyodide = await ensurePyodide();
+      const fn = pyodide.globals.get("noams_plaque_bytes");
+      const jsonText = fn(filename, new Uint8Array(buffer), Boolean(noAms));
+      fn.destroy();
+      self.postMessage({ type: "result", id, payload: JSON.parse(jsonText), buffer: null });
+    } catch (err) {
+      self.postMessage({
+        type: "result",
+        id,
+        payload: { status: "error", message: err instanceof Error ? err.message : String(err) },
+      });
+    }
   }
 });
 
@@ -1733,7 +1912,11 @@ async function runOptimize(pyodide, id, filename, uint8Data, options = {}, paint
     Boolean(options.autoOrient),
     String(options.orientGoal || "hide_front"),
     String(options.profile || "quality"),
-    Boolean(options.autoBrim)
+    Boolean(options.autoBrim),
+    String(options.hideLines || "off"),
+    Boolean(options.orcaUltra),
+    Boolean(options.easySupports),
+    Boolean(options.crispText)
   );
   try {
     const jsonText = tupleProxy.get(0);

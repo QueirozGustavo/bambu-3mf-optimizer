@@ -174,6 +174,7 @@ class Result:
     brim_advice: dict[str, Any] | None = None
     material_report: dict[str, Any] | None = None
     estimates: dict[str, Any] | None = None
+    preflight: dict[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -437,7 +438,7 @@ class _Editor:
 
 
 def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False,
-             profile: str = "quality") -> list[Change]:
+             profile: str = "quality", easy_supports: bool = False) -> list[Change]:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
     p = PROFILES[profile]
@@ -453,6 +454,7 @@ def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False,
         ed.set("support_style", "tree_strong", "Stiff trunks resist bed movement on A1")
         ed.set("support_threshold_angle", "30", "Support only real overhangs")
         ed.set("support_on_build_plate_only", "1", "No supports landing on the part surface")
+        ed.set("support_remove_small_overhang", "1", "Skip tiny needle-like support nubs that are hard to remove")
         tree_walls = p["tree_support_wall_count"]
         ed.set(
             "tree_support_wall_count",
@@ -466,12 +468,35 @@ def optimize(cfg: dict, insp: Inspection, preserve_manual: bool = False,
             spacing,
             "Lighter base, easy removal" if spacing == "2.5" else "Wider base spacing: faster print, easy removal",
         )
+        ed.set("support_interface_pattern", "rectilinear", "Peels off in one clean strip instead of sticking")
         ed.set("support_interface_top_layers", "2", "Enough interface for a clean finish")
-        ed.set("support_interface_spacing", "0.2", "Dense-but-not-solid interface: smooth, removable")
-        ed.set("support_object_xy_distance", "0.35", "Keeps supports from fusing to walls")
+        iface_spacing = "0.25" if easy_supports else "0.2"
+        xy_dist = "0.45" if easy_supports else "0.35"
         z = support_top_z_distance(insp.material, insp.layer_height)
-        ed.set("support_top_z_distance", _fmt(z),
-               f"{insp.material} @ {insp.layer_height:g} mm layer: clean release without sagging")
+        if easy_supports:
+            z = round(z + 0.02, 2)
+        ed.set(
+            "support_interface_spacing",
+            iface_spacing,
+            "Easy-Peel interface spacing: pops off by hand" if easy_supports else "Dense-but-not-solid interface: smooth, removable",
+        )
+        ed.set(
+            "support_object_xy_distance",
+            xy_dist,
+            "Easy-Peel XY clearance: clean side separation" if easy_supports else "Keeps supports from fusing to walls",
+        )
+        ed.set(
+            "support_top_z_distance",
+            _fmt(z),
+            f"Easy-Peel Z-gap ({insp.material} @ {insp.layer_height:g} mm): effortless hand removal"
+            if easy_supports
+            else f"{insp.material} @ {insp.layer_height:g} mm layer: clean release without sagging",
+        )
+        ed.set(
+            "support_bottom_z_distance",
+            _fmt(z),
+            "Matches top Z-gap so supports never weld from below",
+        )
 
     ed.set("raft_layers", "0", "Raft unnecessary; worse bottom finish")
 
@@ -718,7 +743,189 @@ def validate(source: Path, output: Path, expected: dict) -> None:
             raise OptimizerError("Written project_settings.config does not match the optimised settings")
 
 
+# --------------------------------------------------------------------------- pre-flight audit
+
+
+def _printer_build_volume(printer: str) -> tuple[float, float, float]:
+    low = (printer or "").lower()
+    if "a1 mini" in low or "a1m" in low:
+        return (180.0, 180.0, 180.0)
+    if "h2d" in low:
+        return (350.0, 320.0, 325.0)
+    return (256.0, 256.0, 256.0)
+
+
+def preflight_audit(
+    cfg: dict,
+    insp: Inspection,
+    model: _ModelInfo,
+    geo: geometry.GeometryReport | None,
+    brim_advice: dict[str, Any] | None = None,
+    material_report: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run deep pre-flight checks on geometry, overrides, and slicer physics; return a 0-100 score."""
+    checks: list[dict[str, str]] = []
+    deductions = 0
+    bed_x, bed_y, bed_z = _printer_build_volume(insp.printer)
+    parts = list(geo.parts) if geo else []
+
+    # 1. Build volume overflow
+    overflow_parts = [
+        p for p in parts
+        if p.size_x > bed_x + 0.5 or p.size_y > bed_y + 0.5 or p.height > bed_z + 0.5
+    ]
+    if overflow_parts:
+        deductions += 25
+        desc = ", ".join(
+            f"{p.name} ({p.size_x:.0f}x{p.size_y:.0f}x{p.height:.0f} mm)"
+            for p in overflow_parts[:3]
+        )
+        checks.append({
+            "id": "build_volume",
+            "severity": "critical",
+            "title": f"Excede a mesa ({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm)",
+            "detail": f"{desc} — use a aba Dividir / Sem AMS para fatiar em partes.",
+        })
+    elif parts:
+        checks.append({
+            "id": "build_volume",
+            "severity": "ok",
+            "title": f"Cabe na mesa ({bed_x:.0f}×{bed_y:.0f}×{bed_z:.0f} mm)",
+            "detail": "Todas as peças estão dentro do volume de impressão.",
+        })
+
+    # 2. Floating / hovering mesh (min_z > 0.25 mm)
+    floating = [p for p in parts if p.min_z > 0.25]
+    if floating:
+        deductions += 25
+        desc = ", ".join(f"{p.name} (Z={p.min_z:.2f} mm)" for p in floating[:3])
+        checks.append({
+            "id": "floating_part",
+            "severity": "critical",
+            "title": "Peça flutuando fora da mesa (Z > 0)",
+            "detail": f"{desc} — abaixe para Z = 0 no Bambu Studio para evitar espaguete na 1ª camada.",
+        })
+    elif parts:
+        checks.append({
+            "id": "floating_part",
+            "severity": "ok",
+            "title": "Apoiada na mesa (Z = 0)",
+            "detail": "Nenhuma peça flutuando detectada.",
+        })
+
+    # 3. Steep unsupported overhangs (>50° with enable_support=0)
+    steep = [p for p in parts if p.steep_overhang_pct >= 6.0]
+    if steep and not insp.support_enabled:
+        deductions += 15
+        worst = max(steep, key=lambda p: p.steep_overhang_pct)
+        checks.append({
+            "id": "unsupported_overhangs",
+            "severity": "warning",
+            "title": f"Overhangs íngremes sem suporte ({worst.steep_overhang_pct:.1f}%)",
+            "detail": f"{worst.name} tem áreas >50° no ar com suportes desligados — ative suportes árvore ou rotacione.",
+        })
+
+    # 4. Object-level override conflicts in model_settings.config
+    conflicts = []
+    for obj_name, key, val in model.overrides:
+        proj_val = _first(cfg.get(key))
+        if proj_val is not None and str(val) != str(proj_val):
+            conflicts.append(f"{obj_name}: {key}={val} (projeto={proj_val})")
+    if conflicts:
+        deductions += 10
+        checks.append({
+            "id": "object_overrides",
+            "severity": "warning",
+            "title": f"{len(conflicts)} override(s) por objeto em model_settings.config",
+            "detail": "; ".join(conflicts[:4]),
+        })
+
+    # 5. Layer height vs. nozzle diameter (OrcaSlicer Wiki: max 75% of nozzle)
+    nozzle_d = _num(cfg.get("nozzle_diameter"), 0.4) or 0.4
+    max_lh = round(nozzle_d * 0.75, 3)
+    if insp.layer_height > max_lh + 1e-6:
+        deductions += 20
+        checks.append({
+            "id": "layer_nozzle_ratio",
+            "severity": "critical",
+            "title": f"Altura de camada ({insp.layer_height:g} mm) > 75% do bico ({nozzle_d:g} mm)",
+            "detail": f"Máximo seguro é {max_lh:g} mm para boa adesão entre camadas (OrcaSlicer Wiki).",
+        })
+
+    # 6. First-layer speed & nozzle temperature guardrails
+    init_spd = max(_nums(cfg.get("initial_layer_speed")) or [0.0])
+    if init_spd > 55.0:
+        deductions += 8
+        checks.append({
+            "id": "initial_layer_speed",
+            "severity": "warning",
+            "title": f"Velocidade da 1ª camada alta ({init_spd:g} mm/s)",
+            "detail": "Acima de 55 mm/s pode prejudicar a adesão inicial na placa texturizada PEI.",
+        })
+
+    temps = _nums(cfg.get("nozzle_temperature"))
+    if temps:
+        t_val = temps[0]
+        if insp.material == "PLA" and (t_val < 190.0 or t_val > 235.0):
+            deductions += 10
+            checks.append({
+                "id": "nozzle_temp",
+                "severity": "warning",
+                "title": f"Temperatura de bico fora da faixa PLA ({t_val:g} °C)",
+                "detail": "Faixa segura recomendada para PLA: 190–235 °C.",
+            })
+        elif insp.material == "PETG" and (t_val < 225.0 or t_val > 265.0):
+            deductions += 10
+            checks.append({
+                "id": "nozzle_temp",
+                "severity": "warning",
+                "title": f"Temperatura de bico fora da faixa PETG ({t_val:g} °C)",
+                "detail": "Faixa segura recomendada para PETG: 225–265 °C.",
+            })
+
+    # 7. Tall-part brim & AMS material compatibility rollup
+    if brim_advice and brim_advice.get("needed") and not brim_advice.get("applied"):
+        deductions += 10
+        checks.append({
+            "id": "tall_brim",
+            "severity": "warning",
+            "title": "Peça alta sem brim externo",
+            "detail": f"Ative Auto-brim ({brim_advice.get('recommended_width', 6):g} mm) para estabilidade na mesa móvel A1.",
+        })
+
+    if material_report and material_report.get("status") in ("incompatible", "error"):
+        deductions += 20
+        checks.append({
+            "id": "ams_materials",
+            "severity": "critical",
+            "title": "Materiais incompatíveis no mesmo AMS",
+            "detail": material_report.get("summary") or "Verifique a aba Tempo & Bico → Materiais AMS.",
+        })
+
+    score = max(0, min(100, 100 - deductions))
+    critical_count = sum(1 for c in checks if c["severity"] == "critical")
+    warning_count = sum(1 for c in checks if c["severity"] == "warning")
+    if critical_count > 0 or score < 60:
+        status = "action_needed"
+    elif warning_count > 0 or score < 85:
+        status = "caution"
+    else:
+        status = "ready"
+
+    return {
+        "score": score,
+        "status": status,
+        "critical_count": critical_count,
+        "warning_count": warning_count,
+        "bed_volume": [bed_x, bed_y, bed_z],
+        "checks": checks,
+    }
+
+
 # --------------------------------------------------------------------------- entry point
+
+
+HIDE_LINES_MODES = ("off", "smooth", "fuzzy")
 
 
 def process_file(
@@ -728,9 +935,15 @@ def process_file(
     analyze_geometry: bool = True,
     profile: str = "quality",
     auto_brim: bool = False,
+    hide_lines: str = "off",
+    orca_ultra: bool = False,
+    easy_supports: bool = False,
+    crisp_text: bool = False,
 ) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
+    if hide_lines not in HIDE_LINES_MODES:
+        raise OptimizerError(f"Unknown hide_lines mode '{hide_lines}'. Expected one of: {', '.join(HIDE_LINES_MODES)}")
     source = Path(path).expanduser().resolve()
     if not source.is_file():
         raise OptimizerError(f"File not found: {source}")
@@ -763,7 +976,167 @@ def process_file(
     insp = inspect(cfg, model, geo)
     issues = diagnose(cfg, insp)
     brim_advice = _compute_brim_advice(cfg, geo)
-    changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile)
+    changes = optimize(cfg, insp, preserve_manual=preserve_manual, profile=profile, easy_supports=easy_supports)
+
+    if hide_lines != "off":
+        ed_hl = _Editor(cfg)
+        ed_hl.set("seam_position", "back", "Hide vertical Z-seam on the back face")
+        ed_hl.set("enable_arc_fitting", "1", "Smooth G2/G3 arcs reduce faceted surface lines")
+        ed_hl.set("wall_generator", "arachne", "Variable-width walls for cleaner curved surfaces")
+        if hide_lines == "smooth":
+            cur_lh = _num(cfg.get("layer_height"), 0.2) or 0.2
+            if cur_lh > 0.12 + 1e-6:
+                ed_hl.set("layer_height", "0.12", "0.12 mm layers cut visible stair-stepping by 40%")
+                insp.layer_height = 0.12
+                if insp.support_enabled:
+                    new_z = support_top_z_distance(insp.material, 0.12)
+                    if easy_supports:
+                        new_z = round(new_z + 0.02, 2)
+                    ed_hl.set("support_top_z_distance", _fmt(new_z), f"Recalibrated for 0.12 mm layer height ({insp.material})")
+                    ed_hl.set("support_bottom_z_distance", _fmt(new_z), "Matches top Z-gap for 0.12 mm layer height")
+            ed_hl.set("ironing_type", "top", "Iron top surfaces smooth to erase top print lines")
+            ed_hl.set("seam_slope_type", "contour", "OrcaSlicer Scarf Joint Seam blends the Z-seam on outer contours")
+            ed_hl.set("seam_slope_conditional", "1", "Apply scarf ramp only on smooth curves (keeps sharp corners crisp)")
+            ed_hl.set("seam_slope_start_height", "10%", "Gradual scarf ramp start reduces visible seam ridge")
+            ed_hl.set("seam_slope_steps", "10", "Smooth 10-step scarf transition along the outer wall")
+        elif hide_lines == "fuzzy":
+            ed_hl.set("fuzzy_skin", "contour", "Subtle matte micro-texture hides layer lines on outer walls")
+            ed_hl.set("fuzzy_skin_thickness", "0.15", "Fine 0.15 mm grain keeps details sharp while masking lines")
+            ed_hl.set("fuzzy_skin_point_distance", "0.3", "Tight 0.3 mm spacing for a uniform matte finish")
+        changes.extend(ed_hl.changes)
+
+    if crisp_text:
+        ed_ct = _Editor(cfg)
+        nozzle_d = _num(cfg.get("nozzle_diameter"), 0.4) or 0.4
+        fine_lw = round(nozzle_d * 0.90, 2)  # 0.36 mm on 0.4 mm nozzle
+        ed_ct.set("wall_generator", "arachne", "Crisp Text: Arachne variable-width walls prevent thin letters from disappearing")
+        ed_ct.set("min_bead_width", "75%", "Crisp Text: allows finer letter strokes down to 75% line width")
+        ed_ct.set("min_feature_size", "15%", "Crisp Text: preserves tiny serifs and narrow letter gaps")
+        ed_ct.map_numeric(
+            "outer_wall_line_width",
+            lambda v, cap=fine_lw: min(v, cap) if v > 0 else cap,
+            _fmt(fine_lw),
+            f"Crisp Text: narrower {_fmt(fine_lw)} mm outer wall sharpens embossed/engraved letters",
+        )
+        ed_ct.map_numeric(
+            "top_surface_line_width",
+            lambda v, cap=fine_lw: min(v, cap) if v > 0 else cap,
+            _fmt(fine_lw),
+            f"Crisp Text: narrower {_fmt(fine_lw)} mm top lines make flat text crisp",
+        )
+        cur_lh = _num(cfg.get("layer_height"), 0.2) or 0.2
+        if cur_lh > 0.12 + 1e-6:
+            ed_ct.set("layer_height", "0.12", "Crisp Text: 0.12 mm layers sharpen fine lettering edges")
+            insp.layer_height = 0.12
+            if insp.support_enabled:
+                new_z = support_top_z_distance(insp.material, 0.12)
+                if easy_supports:
+                    new_z = round(new_z + 0.02, 2)
+                ed_ct.set("support_top_z_distance", _fmt(new_z), f"Recalibrated for 0.12 mm layer height ({insp.material})")
+                ed_ct.set("support_bottom_z_distance", _fmt(new_z), "Matches top Z-gap for 0.12 mm layer height")
+        ed_ct.map_numeric(
+            "outer_wall_speed",
+            lambda v: min(v, 45.0) if v > 0 else 45.0,
+            "45",
+            "Crisp Text: 45 mm/s outer wall eliminates ringing on letter corners",
+            list_default=True,
+        )
+        ed_ct.map_numeric(
+            "top_surface_speed",
+            lambda v: min(v, 60.0) if v > 0 else 60.0,
+            "60",
+            "Crisp Text: 60 mm/s top surface keeps letter faces clean",
+            list_default=True,
+        )
+        ed_ct.set("only_one_wall_top", "1", "Crisp Text: single perimeter on top surfaces prevents squished letter tops")
+        ed_ct.set("small_area_infill_flow_compensation", "1", "Crisp Text: prevents over-extrusion blobs inside small letters")
+        ed_ct.set("ironing_type", "top", "Crisp Text: smooths flat surfaces around embossed/engraved text")
+        ed_ct.set("detect_overhang_wall", "1", "Crisp Text: detects tiny horizontal letter overhangs")
+        ed_ct.set("enable_overhang_speed", "1", "Crisp Text: slows down on horizontal letter bars", list_default=True)
+        changes.extend(ed_ct.changes)
+
+    if orca_ultra:
+        ed_ou = _Editor(cfg)
+        # OrcaSlicer Wiki: Inner/Outer/Inner requires >=3 walls for best external finish & accuracy
+        ed_ou.map_numeric(
+            "wall_loops",
+            lambda v: max(v, 3.0),
+            "3",
+            "OrcaSlicer Wiki: at least 3 walls required for Inner/Outer/Inner order",
+        )
+        ed_ou.set(
+            "wall_sequence",
+            "inner-outer-inner wall",
+            "OrcaSlicer Wiki: prints outer wall undisturbed for best finish & dimensional accuracy",
+        )
+        ed_ou.set(
+            "precise_outer_wall",
+            "1",
+            "OrcaSlicer Wiki: prevents inner walls/infill from pushing out the visible outer wall",
+        )
+        ed_ou.set(
+            "wipe_before_external_loop",
+            "1",
+            "OrcaSlicer Wiki: hides de-retraction blobs inside the wall before external loop",
+        )
+        ed_ou.set(
+            "small_area_infill_flow_compensation",
+            "1",
+            "OrcaSlicer Wiki: prevents over-extrusion on tiny top details & embossed text",
+        )
+        ed_ou.set(
+            "seam_slope_type",
+            "contour",
+            "OrcaSlicer Wiki: Scarf Joint Seam blends the vertical Z-seam into outer contours",
+        )
+        ed_ou.set(
+            "seam_slope_conditional",
+            "1",
+            "OrcaSlicer Wiki: scarf seam only on curved surfaces (preserves sharp corners)",
+        )
+        ed_ou.set(
+            "seam_slope_start_height",
+            "10%",
+            "OrcaSlicer Wiki: gradual scarf ramp start minimizes seam artifacts",
+        )
+        ed_ou.set(
+            "seam_slope_steps",
+            "10",
+            "OrcaSlicer Wiki: 10-step ramp for seamless outer-wall transitions",
+        )
+        ed_ou.set(
+            "detect_overhang_wall",
+            "1",
+            "OrcaSlicer Wiki: detect overhanging walls for adaptive overhang slowdown",
+        )
+        ed_ou.set(
+            "enable_overhang_speed",
+            "1",
+            "OrcaSlicer Wiki: slow down on steep overhangs to prevent curling and sagging",
+            list_default=True,
+        )
+        ed_ou.map_numeric(
+            "overhang_2_4_speed",
+            lambda v: min(v, 50.0) if v > 0 else 50.0,
+            "50",
+            "OrcaSlicer Wiki: 25-50% overhang speed cap (50 mm/s)",
+            list_default=True,
+        )
+        ed_ou.map_numeric(
+            "overhang_3_4_speed",
+            lambda v: min(v, 30.0) if v > 0 else 30.0,
+            "30",
+            "OrcaSlicer Wiki: 50-75% overhang speed cap (30 mm/s)",
+            list_default=True,
+        )
+        ed_ou.map_numeric(
+            "overhang_4_4_speed",
+            lambda v: min(v, 15.0) if v > 0 else 15.0,
+            "15",
+            "OrcaSlicer Wiki: 75-100% steep overhang speed cap (15 mm/s)",
+            list_default=True,
+        )
+        changes.extend(ed_ou.changes)
 
     if auto_brim and brim_advice is not None and brim_advice["needed"]:
         ed = _Editor(cfg)
@@ -811,6 +1184,15 @@ def process_file(
             "note": "Rough geometric estimate (±25%); re-slice in Bambu Studio for exact time.",
         }
 
+    preflight = preflight_audit(
+        cfg=cfg,
+        insp=insp,
+        model=model,
+        geo=geo,
+        brim_advice=brim_advice,
+        material_report=material_report,
+    )
+
     result = Result(
         source=source,
         output=None,
@@ -825,6 +1207,7 @@ def process_file(
         brim_advice=brim_advice,
         material_report=material_report,
         estimates=estimates,
+        preflight=preflight,
     )
     if dry_run:
         return result

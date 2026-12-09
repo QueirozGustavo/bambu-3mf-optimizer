@@ -29,6 +29,7 @@ def _asset_version(output_dir: Path) -> str:
         "pricing.js",
         "db.js",
         "crm.js",
+        "spools.js",
         "inventory.js",
         "finance.js",
         "quotes.js",
@@ -51,7 +52,7 @@ def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
         html = html.replace('src="./app.js"', f'src="./app.js?v={ver}"')
         index_path.write_text(html, encoding="utf-8")
 
-    for js_name in ("app.js", "pricing.js", "crm.js", "inventory.js", "finance.js", "quotes.js", "utilities.js", "consignment.js"):
+    for js_name in ("app.js", "pricing.js", "crm.js", "spools.js", "inventory.js", "finance.js", "quotes.js", "utilities.js", "consignment.js"):
         p = output_dir / js_name
         if p.is_file():
             js = p.read_text(encoding="utf-8")
@@ -59,6 +60,7 @@ def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
             js = js.replace('from "./pricing.js"', f'from "./pricing.js?v={ver}"')
             js = js.replace('from "./db.js"', f'from "./db.js?v={ver}"')
             js = js.replace('from "./crm.js"', f'from "./crm.js?v={ver}"')
+            js = js.replace('from "./spools.js"', f'from "./spools.js?v={ver}"')
             js = js.replace('from "./inventory.js"', f'from "./inventory.js?v={ver}"')
             js = js.replace('from "./finance.js"', f'from "./finance.js?v={ver}"')
             js = js.replace('from "./quotes.js"', f'from "./quotes.js?v={ver}"')

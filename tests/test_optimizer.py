@@ -463,3 +463,160 @@ def test_cli_auto_brim_flag(make_3mf):
     tower = make_3mf("cli_tower.3mf", box=(10.0, 10.0, 85.0))
     rc = cli_main([str(tower), "--auto-brim", "--dry-run", "--json"])
     assert rc == 0
+
+def test_hide_lines_smooth_and_fuzzy_modes(make_3mf):
+    src = make_3mf("vase.3mf", overrides={"layer_height": "0.2", "enable_support": "1"}, box=(40.0, 40.0, 60.0))
+
+    smooth = process_file(src, hide_lines="smooth")
+    cfg_s = settings_of(smooth.output)
+    assert cfg_s["layer_height"] == "0.12"
+    assert cfg_s["seam_position"] == "back"
+    assert cfg_s["enable_arc_fitting"] == "1"
+    assert cfg_s["wall_generator"] == "arachne"
+    assert cfg_s["ironing_type"] == "top"
+    assert cfg_s["seam_slope_type"] == "contour"
+    assert cfg_s["seam_slope_conditional"] == "1"
+    assert cfg_s["support_top_z_distance"] == "0.16"
+
+    fuzzy = process_file(src, hide_lines="fuzzy")
+    cfg_f = settings_of(fuzzy.output)
+    assert cfg_f["fuzzy_skin"] == "contour"
+    assert cfg_f["fuzzy_skin_thickness"] == "0.15"
+    assert cfg_f["fuzzy_skin_point_distance"] == "0.3"
+    assert cfg_f["seam_position"] == "back"
+
+
+def test_orca_ultra_wiki_best_practices(make_3mf):
+    src = make_3mf(overrides={
+        "wall_loops": "2",
+        "overhang_2_4_speed": ["80"],
+        "overhang_3_4_speed": ["20"],  # already slower than 30 -> keep 20
+        "overhang_4_4_speed": ["40"],
+    })
+    res = process_file(src, orca_ultra=True)
+    cfg = settings_of(res.output)
+    assert cfg["wall_loops"] == "3"
+    assert cfg["wall_sequence"] == "inner-outer-inner wall"
+    assert cfg["precise_outer_wall"] == "1"
+    assert cfg["wipe_before_external_loop"] == "1"
+    assert cfg["small_area_infill_flow_compensation"] == "1"
+    assert cfg["seam_slope_type"] == "contour"
+    assert cfg["seam_slope_conditional"] == "1"
+    assert cfg["detect_overhang_wall"] == "1"
+    assert cfg["enable_overhang_speed"] == ["1"]
+    assert cfg["overhang_2_4_speed"] == ["50"]
+    assert cfg["overhang_3_4_speed"] == ["20"]
+    assert cfg["overhang_4_4_speed"] == ["15"]
+
+    synced = set(cfg["different_settings_to_system"][0].split(";"))
+    for key in (
+        "wall_sequence",
+        "precise_outer_wall",
+        "wipe_before_external_loop",
+        "small_area_infill_flow_compensation",
+        "seam_slope_type",
+        "detect_overhang_wall",
+    ):
+        assert key in synced
+
+    assert main([str(src), "--orca-ultra", "--dry-run"]) == 0
+
+
+def test_preflight_audit_scoring_and_blind_spots(make_3mf):
+    # Healthy small part on A1 -> high score, status ready
+    good = make_3mf(
+        name="healthy.3mf",
+        overrides={"nozzle_diameter": ["0.4"], "layer_height": "0.2", "nozzle_temperature": ["215"]},
+        box=(40.0, 40.0, 20.0),
+    )
+    res_ok = process_file(good, dry_run=True)
+    assert res_ok.preflight is not None
+    assert res_ok.preflight["score"] >= 90
+    assert res_ok.preflight["status"] == "ready"
+
+    # Problematic part: exceeds A1 mini bed (180mm), layer height > 75% nozzle,
+    # initial layer speed too fast, PLA temp too high
+    bad = make_3mf(
+        name="risky.3mf",
+        overrides={
+            "printer_model": "Bambu Lab A1 mini",
+            "nozzle_diameter": ["0.4"],
+            "layer_height": "0.36",
+            "initial_layer_speed": ["80"],
+            "nozzle_temperature": ["255"],
+        },
+        box=(210.0, 40.0, 20.0),
+    )
+    res_bad = process_file(bad, dry_run=True)
+    pf = res_bad.preflight
+    assert pf is not None
+    assert pf["status"] == "action_needed"
+    assert pf["score"] < 60
+    check_ids = {c["id"] for c in pf["checks"]}
+    assert "build_volume" in check_ids
+    assert "layer_nozzle_ratio" in check_ids
+    assert "initial_layer_speed" in check_ids
+    assert "nozzle_temp" in check_ids
+
+
+def test_easy_supports_pop_off_clearance(make_3mf):
+    src = make_3mf(overrides={"enable_support": "1", "layer_height": "0.2"})
+    # Default mode always sets zero-downside easy-release keys
+    res_std = process_file(src)
+    cfg_std = settings_of(res_std.output)
+    assert cfg_std["support_interface_pattern"] == "rectilinear"
+    assert cfg_std["support_remove_small_overhang"] == "1"
+    assert cfg_std["support_top_z_distance"] == "0.2"
+    assert cfg_std["support_bottom_z_distance"] == "0.2"
+
+    # Easy-Peel mode adds +0.02mm Z-gap, 0.25mm interface spacing, 0.45mm XY distance
+    res_easy = process_file(src, easy_supports=True)
+    cfg_easy = settings_of(res_easy.output)
+    assert cfg_easy["support_interface_pattern"] == "rectilinear"
+    assert cfg_easy["support_remove_small_overhang"] == "1"
+    assert cfg_easy["support_interface_spacing"] == "0.25"
+    assert cfg_easy["support_object_xy_distance"] == "0.45"
+    assert cfg_easy["support_top_z_distance"] == "0.22"
+    assert cfg_easy["support_bottom_z_distance"] == "0.22"
+    assert main([str(src), "--easy-supports", "--dry-run"]) == 0
+
+
+def test_crisp_text_and_split_name_plaque(make_3mf):
+    from bambu3mf_optimizer import noams
+
+    src = make_3mf(
+        overrides={
+            "wall_generator": "classic",
+            "outer_wall_line_width": "0.42",
+            "top_surface_line_width": "0.42",
+            "layer_height": "0.16",
+            "outer_wall_speed": ["60"],
+            "top_surface_speed": ["150"],
+        },
+        box=(50.0, 80.0, 100.0),
+    )
+    res = process_file(src, crisp_text=True)
+    cfg = settings_of(res.output)
+    assert cfg["wall_generator"] == "arachne"
+    assert cfg["min_bead_width"] == "75%"
+    assert cfg["min_feature_size"] == "15%"
+    assert cfg["outer_wall_line_width"] == "0.36"
+    assert cfg["top_surface_line_width"] == "0.36"
+    assert cfg["layer_height"] == "0.12"
+    assert cfg["outer_wall_speed"] == ["45"]
+    assert cfg["top_surface_speed"] == ["60"]
+    assert cfg["only_one_wall_top"] == "1"
+    assert cfg["ironing_type"] == "top"
+    assert main([str(src), "--crisp-text", "--dry-run"]) == 0
+
+    parts = noams.split_name_plaque(res.output.read_bytes(), source_filename=src.name)
+    assert len(parts) == 2
+    assert parts[0]["role"] == "body"
+    assert parts[1]["role"] == "name_plaque"
+    # Plaque rotated flat face-up -> Z height is the thin plaque thickness (~3 mm)
+    assert parts[1]["dims"]["z"] <= 5.5
+    assert parts[1]["preview_png"].startswith(b"\x89PNG")
+
+
+
+

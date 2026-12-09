@@ -38,6 +38,8 @@ class PartFootprint:
     features: list[str] = field(default_factory=list)
     volume_mm3: float = 0.0
     surface_mm2: float = 0.0
+    min_z: float = 0.0
+    steep_overhang_pct: float = 0.0
 
     @property
     def slenderness(self) -> float:
@@ -356,6 +358,8 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
     min_edges: list[float] = []
     top_z_buckets: dict[int, float] = {}  # quantized 0.1mm z -> upward horizontal area
     height = zmax - zmin
+    sampled_area = 0.0
+    steep_overhang_area = 0.0
 
     for obj, wverts, n_verts in world_meshes:
         for wx, wy, wz in wverts:
@@ -376,17 +380,24 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
                 min_edges.append(shortest)
 
             # Detect stepped horizontal plateaus near the top (embossed text / relief)
+            # and steep unsupported overhangs (>50° from vertical, nz/mag < -0.766)
             e1x, e1y, e1z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
             e2x, e2y, e2z = c[0] - a[0], c[1] - a[1], c[2] - a[2]
             nx = e1y * e2z - e1z * e2y
             ny = e1z * e2x - e1x * e2z
             nz = e1x * e2y - e1y * e2x
             mag = math.sqrt(nx * nx + ny * ny + nz * nz)
-            if mag > 1e-8 and nz / mag > 0.94:
+            if mag > 1e-8:
+                tri_area = 0.5 * mag
+                sampled_area += tri_area
                 cz = (a[2] + b[2] + c[2]) / 3.0
-                if cz > zmin + 0.15 and cz >= zmax - max(3.5, height * 0.45):
-                    zb = int(round(cz * 10.0))
-                    top_z_buckets[zb] = top_z_buckets.get(zb, 0.0) + 0.5 * mag
+                nz_unit = nz / mag
+                if nz_unit > 0.94:
+                    if cz > zmin + 0.15 and cz >= zmax - max(3.5, height * 0.45):
+                        zb = int(round(cz * 10.0))
+                        top_z_buckets[zb] = top_z_buckets.get(zb, 0.0) + tri_area
+                elif nz_unit < -0.766 and cz > zmin + 0.5:
+                    steep_overhang_area += tri_area
 
     p25_edge = 0.0
     fine_ratio = 0.0
@@ -418,6 +429,7 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
         fine_edge_ratio=fine_ratio,
         has_top_relief=has_top_relief,
     )
+    steep_pct = round(100.0 * steep_overhang_area / sampled_area, 1) if sampled_area > 0 else 0.0
 
     return PartFootprint(
         object_id=object_id,
@@ -433,6 +445,8 @@ def _footprint(meshes, object_id: str, name: str) -> PartFootprint | None:
         features=features,
         volume_mm3=round(total_volume, 2),
         surface_mm2=round(total_surface, 2),
+        min_z=round(zmin, 2),
+        steep_overhang_pct=steep_pct,
     )
 
 
