@@ -21,7 +21,21 @@ PKG_FILES = ("__init__.py", "estimate.py", "geometry.py", "materials.py", "noams
 
 def _asset_version(output_dir: Path) -> str:
     h = hashlib.sha256()
-    for rel in ("index.html", "styles.css", "app.js", "i18n.js", "pricing.js", "db.js", "crm.js", "offer_pdf.js", "worker.js"):
+    for rel in (
+        "index.html",
+        "styles.css",
+        "app.js",
+        "i18n.js",
+        "pricing.js",
+        "db.js",
+        "crm.js",
+        "inventory.js",
+        "finance.js",
+        "quotes.js",
+        "utilities.js",
+        "offer_pdf.js",
+        "worker.js",
+    ):
         p = output_dir / rel
         if p.is_file():
             h.update(p.read_bytes())
@@ -36,7 +50,7 @@ def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
         html = html.replace('src="./app.js"', f'src="./app.js?v={ver}"')
         index_path.write_text(html, encoding="utf-8")
 
-    for js_name in ("app.js", "pricing.js", "crm.js"):
+    for js_name in ("app.js", "pricing.js", "crm.js", "inventory.js", "finance.js", "quotes.js", "utilities.js"):
         p = output_dir / js_name
         if p.is_file():
             js = p.read_text(encoding="utf-8")
@@ -44,6 +58,10 @@ def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
             js = js.replace('from "./pricing.js"', f'from "./pricing.js?v={ver}"')
             js = js.replace('from "./db.js"', f'from "./db.js?v={ver}"')
             js = js.replace('from "./crm.js"', f'from "./crm.js?v={ver}"')
+            js = js.replace('from "./inventory.js"', f'from "./inventory.js?v={ver}"')
+            js = js.replace('from "./finance.js"', f'from "./finance.js?v={ver}"')
+            js = js.replace('from "./quotes.js"', f'from "./quotes.js?v={ver}"')
+            js = js.replace('from "./utilities.js"', f'from "./utilities.js?v={ver}"')
             js = js.replace('from "./offer_pdf.js"', f'from "./offer_pdf.js?v={ver}"')
             js = js.replace('new Worker("./worker.js"', f'new Worker("./worker.js?v={ver}"')
             p.write_text(js, encoding="utf-8")

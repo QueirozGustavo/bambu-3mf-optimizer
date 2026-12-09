@@ -1,25 +1,55 @@
 /**
  * Local IndexedDB database for Sala de Máquinas 3D:
- *   - customers: { id, name, whatsapp, email, address, notes, createdAt, updatedAt }
- *   - orders:    { id, customerId, customerName, customerWhatsapp, filename, description,
- *                  material, weightG, hours, qty, channel, costUnit, priceUnit, total,
- *                  profitTotal, status, leadTime, quoteText, createdAt, updatedAt }
+ *   - customers:    { id, name, whatsapp, email, document, address, notes, createdAt, updatedAt }
+ *   - orders:       { id, customerId, customerName, customerWhatsapp, filename, description,
+ *                     material, weightG, hours, qty, channel, costUnit, priceUnit, total,
+ *                     profitTotal, status, paymentStatus, dueDate, leadTime, quoteText,
+ *                     createdAt, updatedAt }
+ *   - inventory:    { id, kind ("filament"|"product"|"supply"), name, category, brand, material,
+ *                     colorName, colorHex, qty, unit, weightPerRollG, unitCost, salePrice,
+ *                     printWeightG, printHours, paintHours, notes, createdAt, updatedAt }
+ *   - transactions: { id, type ("income"|"expense"), category, description, amount, date,
+ *                     orderId, inventoryId, notes, createdAt, updatedAt }
+ *   - quotes:       { id, quoteNumber, validityDays, sellerName, sellerPhone, pixKey,
+ *                     customerId, customerName, customerWhatsapp, customerEmail, leadTime,
+ *                     items, globalDiscountPct, shipping, subtotal, total, notes,
+ *                     createdAt, updatedAt }
  *
  * Includes an automatic in-memory fallback when IndexedDB is unavailable (e.g. Node tests).
  */
 
 const DB_NAME = "sdm3d_studio_db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_CUSTOMERS = "customers";
 const STORE_ORDERS = "orders";
+const STORE_INVENTORY = "inventory";
+const STORE_TRANSACTIONS = "transactions";
+const STORE_QUOTES = "quotes";
+
 const STUDIO_STORAGE_KEY = "sdm3d_pricing_prefs_v1";
+const STUDIO_SETTINGS_KEY = "sdm3d_studio_settings_v1";
 
 export const ORDER_STATUSES = ["quote", "approved", "printing", "delivered", "cancelled"];
+export const PAYMENT_STATUSES = ["pending", "partial", "paid"];
+export const INVENTORY_KINDS = ["filament", "product", "supply"];
+export const TRANSACTION_TYPES = ["income", "expense"];
+
+export const DEFAULT_STUDIO_SETTINGS = {
+  studioName: "Sala de Máquinas 3D",
+  sellerPhone: "",
+  pixKey: "",
+  currency: "BRL",
+  deadlineAlertDays: 3,
+  autoSyncFinance: true,
+};
 
 let dbPromise = null;
 const memStores = {
   [STORE_CUSTOMERS]: new Map(),
   [STORE_ORDERS]: new Map(),
+  [STORE_INVENTORY]: new Map(),
+  [STORE_TRANSACTIONS]: new Map(),
+  [STORE_QUOTES]: new Map(),
 };
 
 function hasIndexedDB() {
@@ -47,6 +77,20 @@ function openDB() {
         os.createIndex("customerId", "customerId", { unique: false });
         os.createIndex("status", "status", { unique: false });
         os.createIndex("createdAt", "createdAt", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_INVENTORY)) {
+        const inv = db.createObjectStore(STORE_INVENTORY, { keyPath: "id" });
+        inv.createIndex("kind", "kind", { unique: false });
+        inv.createIndex("name", "name", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_TRANSACTIONS)) {
+        const tx = db.createObjectStore(STORE_TRANSACTIONS, { keyPath: "id" });
+        tx.createIndex("type", "type", { unique: false });
+        tx.createIndex("date", "date", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_QUOTES)) {
+        const qs = db.createObjectStore(STORE_QUOTES, { keyPath: "id" });
+        qs.createIndex("createdAt", "createdAt", { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -97,6 +141,50 @@ async function deleteFromStore(storeName, id) {
 }
 
 // ---------------------------------------------------------------------------
+// Studio Settings & Currency Formatting
+// ---------------------------------------------------------------------------
+
+export function getStudioSettings() {
+  try {
+    if (typeof localStorage === "undefined") return { ...DEFAULT_STUDIO_SETTINGS };
+    const raw = localStorage.getItem(STUDIO_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_STUDIO_SETTINGS };
+    const parsed = JSON.parse(raw);
+    return { ...DEFAULT_STUDIO_SETTINGS, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+  } catch {
+    return { ...DEFAULT_STUDIO_SETTINGS };
+  }
+}
+
+export function saveStudioSettings(partial) {
+  const next = { ...getStudioSettings(), ...(partial || {}) };
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(STUDIO_SETTINGS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function formatMoney(value, lang = "pt", currencyOverride = null) {
+  const n = Number.isFinite(Number(value)) ? Number(value) : 0;
+  const currency = currencyOverride || getStudioSettings().currency || "BRL";
+  const locale = lang === "pt" ? "pt-BR" : "en-US";
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(n);
+  } catch {
+    return `R$ ${n.toFixed(2)}`;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Customers API
 // ---------------------------------------------------------------------------
 
@@ -114,6 +202,7 @@ export async function saveCustomer(data) {
     name,
     whatsapp: String(data.whatsapp || "").trim(),
     email: String(data.email || "").trim(),
+    document: String(data.document || "").trim(),
     address: String(data.address || "").trim(),
     notes: String(data.notes || "").trim(),
     createdAt: data.createdAt || now,
@@ -139,6 +228,11 @@ export async function listOrders() {
 export async function saveOrder(data) {
   const now = new Date().toISOString();
   const status = ORDER_STATUSES.includes(data.status) ? data.status : "quote";
+  const paymentStatus = PAYMENT_STATUSES.includes(data.paymentStatus)
+    ? data.paymentStatus
+    : status === "delivered"
+      ? "paid"
+      : "pending";
   const record = {
     id: data.id || makeId("ord"),
     customerId: data.customerId || "",
@@ -156,12 +250,33 @@ export async function saveOrder(data) {
     total: Number(data.total) || 0,
     profitTotal: Number(data.profitTotal) || 0,
     status,
+    paymentStatus,
+    dueDate: String(data.dueDate || "").trim(),
     leadTime: String(data.leadTime || "").trim(),
     quoteText: String(data.quoteText || ""),
     createdAt: data.createdAt || now,
     updatedAt: now,
   };
-  return putInStore(STORE_ORDERS, record);
+  const saved = await putInStore(STORE_ORDERS, record);
+
+  // Auto-sync paid/delivered order to Finance if enabled
+  const settings = getStudioSettings();
+  if (settings.autoSyncFinance && (saved.paymentStatus === "paid" || saved.status === "delivered") && saved.total > 0) {
+    const existingTx = await listTransactions();
+    const alreadySynced = existingTx.some((tx) => tx.orderId === saved.id);
+    if (!alreadySynced) {
+      await saveTransaction({
+        type: "income",
+        category: "Pedido 3D",
+        description: `${saved.description} — ${saved.customerName}`,
+        amount: saved.total,
+        date: (saved.updatedAt || now).slice(0, 10),
+        orderId: saved.id,
+        notes: saved.filename ? `Arquivo: ${saved.filename}` : "",
+      });
+    }
+  }
+  return saved;
 }
 
 export async function updateOrderStatus(id, status) {
@@ -169,12 +284,166 @@ export async function updateOrderStatus(id, status) {
   const all = await listOrders();
   const existing = all.find((o) => o.id === id);
   if (!existing) return null;
-  return saveOrder({ ...existing, status });
+  const paymentStatus = status === "delivered" ? "paid" : existing.paymentStatus || "pending";
+  return saveOrder({ ...existing, status, paymentStatus });
+}
+
+export async function updateOrderPayment(id, paymentStatus) {
+  if (!id || !PAYMENT_STATUSES.includes(paymentStatus)) return null;
+  const all = await listOrders();
+  const existing = all.find((o) => o.id === id);
+  if (!existing) return null;
+  return saveOrder({ ...existing, paymentStatus });
 }
 
 export async function deleteOrder(id) {
   if (!id) return;
   return deleteFromStore(STORE_ORDERS, id);
+}
+
+// ---------------------------------------------------------------------------
+// Inventory API (Filaments, Products, Supplies)
+// ---------------------------------------------------------------------------
+
+export async function listInventory(kind = null) {
+  const rows = await getAllFromStore(STORE_INVENTORY);
+  const filtered = kind ? rows.filter((r) => r.kind === kind) : rows;
+  return filtered.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "pt-BR"));
+}
+
+export async function saveInventoryItem(data, { logExpense = false } = {}) {
+  const now = new Date().toISOString();
+  const kind = INVENTORY_KINDS.includes(data.kind) ? data.kind : "filament";
+  const name = String(data.name || "").trim();
+  if (!name) throw new Error("Inventory item name is required");
+  const isNew = !data.id;
+  const record = {
+    id: data.id || makeId("inv"),
+    kind,
+    name,
+    category: String(data.category || "").trim(),
+    brand: String(data.brand || "").trim(),
+    material: String(data.material || (kind === "filament" ? "PLA" : "")).trim(),
+    colorName: String(data.colorName || "").trim(),
+    colorHex: String(data.colorHex || "#1C5F67").trim(),
+    qty: Math.max(0, Number(data.qty) || 0),
+    unit: String(data.unit || (kind === "filament" ? "rolos" : "un")).trim(),
+    weightPerRollG: Math.max(0, Number(data.weightPerRollG) || (kind === "filament" ? 1000 : 0)),
+    unitCost: Math.max(0, Number(data.unitCost) || 0),
+    salePrice: Math.max(0, Number(data.salePrice) || 0),
+    printWeightG: Math.max(0, Number(data.printWeightG) || 0),
+    printHours: Math.max(0, Number(data.printHours) || 0),
+    paintHours: Math.max(0, Number(data.paintHours) || 0),
+    notes: String(data.notes || "").trim(),
+    createdAt: data.createdAt || now,
+    updatedAt: now,
+  };
+  const saved = await putInStore(STORE_INVENTORY, record);
+
+  const settings = getStudioSettings();
+  if (logExpense && isNew && settings.autoSyncFinance && saved.unitCost > 0 && saved.qty > 0 && kind !== "product") {
+    await saveTransaction({
+      type: "expense",
+      category: kind === "filament" ? "Filamentos" : "Insumos",
+      description: `Compra estoque: ${saved.name} (${saved.qty} ${saved.unit})`,
+      amount: saved.unitCost * saved.qty,
+      date: now.slice(0, 10),
+      inventoryId: saved.id,
+      notes: saved.brand ? `Marca: ${saved.brand}` : "",
+    });
+  }
+  return saved;
+}
+
+export async function deleteInventoryItem(id) {
+  if (!id) return;
+  return deleteFromStore(STORE_INVENTORY, id);
+}
+
+// ---------------------------------------------------------------------------
+// Finance Transactions API
+// ---------------------------------------------------------------------------
+
+export async function listTransactions() {
+  const rows = await getAllFromStore(STORE_TRANSACTIONS);
+  return rows.sort((a, b) => String(b.date || b.createdAt || "").localeCompare(String(a.date || a.createdAt || "")));
+}
+
+export async function saveTransaction(data) {
+  const now = new Date().toISOString();
+  const type = TRANSACTION_TYPES.includes(data.type) ? data.type : "income";
+  const description = String(data.description || "").trim();
+  if (!description) throw new Error("Transaction description is required");
+  const record = {
+    id: data.id || makeId("tx"),
+    type,
+    category: String(data.category || (type === "income" ? "Vendas" : "Operacional")).trim(),
+    description,
+    amount: Math.max(0, Number(data.amount) || 0),
+    date: String(data.date || now.slice(0, 10)).slice(0, 10),
+    orderId: String(data.orderId || ""),
+    inventoryId: String(data.inventoryId || ""),
+    notes: String(data.notes || "").trim(),
+    createdAt: data.createdAt || now,
+    updatedAt: now,
+  };
+  return putInStore(STORE_TRANSACTIONS, record);
+}
+
+export async function deleteTransaction(id) {
+  if (!id) return;
+  return deleteFromStore(STORE_TRANSACTIONS, id);
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Item Quotes API
+// ---------------------------------------------------------------------------
+
+export async function listQuotes() {
+  const rows = await getAllFromStore(STORE_QUOTES);
+  return rows.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+}
+
+export async function saveQuote(data) {
+  const now = new Date().toISOString();
+  const items = Array.isArray(data.items) ? data.items : [];
+  const subtotal = items.reduce((sum, it) => {
+    const q = Math.max(1, Number(it.qty) || 1);
+    const p = Math.max(0, Number(it.unitPrice) || 0);
+    const disc = Math.min(100, Math.max(0, Number(it.discountPct) || 0));
+    return sum + q * p * (1 - disc / 100);
+  }, 0);
+  const globalDiscountPct = Math.min(100, Math.max(0, Number(data.globalDiscountPct) || 0));
+  const shipping = Math.max(0, Number(data.shipping) || 0);
+  const total = Math.max(0, subtotal * (1 - globalDiscountPct / 100) + shipping);
+
+  const record = {
+    id: data.id || makeId("quo"),
+    quoteNumber: String(data.quoteNumber || `ORC-${Date.now().toString().slice(-5)}`).trim(),
+    validityDays: Math.max(1, Number(data.validityDays) || 7),
+    sellerName: String(data.sellerName || getStudioSettings().studioName).trim(),
+    sellerPhone: String(data.sellerPhone || getStudioSettings().sellerPhone).trim(),
+    pixKey: String(data.pixKey || getStudioSettings().pixKey).trim(),
+    customerId: String(data.customerId || ""),
+    customerName: String(data.customerName || "").trim() || "Cliente",
+    customerWhatsapp: String(data.customerWhatsapp || "").trim(),
+    customerEmail: String(data.customerEmail || "").trim(),
+    leadTime: String(data.leadTime || "5 dias úteis").trim(),
+    items,
+    globalDiscountPct,
+    shipping,
+    subtotal: Number(subtotal.toFixed(2)),
+    total: Number(total.toFixed(2)),
+    notes: String(data.notes || "").trim(),
+    createdAt: data.createdAt || now,
+    updatedAt: now,
+  };
+  return putInStore(STORE_QUOTES, record);
+}
+
+export async function deleteQuote(id) {
+  if (!id) return;
+  return deleteFromStore(STORE_QUOTES, id);
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +466,13 @@ export function buildWhatsAppUrl(phone, text) {
 // ---------------------------------------------------------------------------
 
 export async function exportBackupJson() {
-  const [customers, orders] = await Promise.all([listCustomers(), listOrders()]);
+  const [customers, orders, inventory, transactions, quotes] = await Promise.all([
+    listCustomers(),
+    listOrders(),
+    listInventory(),
+    listTransactions(),
+    listQuotes(),
+  ]);
   let pricingPrefs = null;
   try {
     const raw = localStorage.getItem(STUDIO_STORAGE_KEY);
@@ -207,10 +482,14 @@ export async function exportBackupJson() {
   }
   return JSON.stringify(
     {
-      schema: "sdm3d-backup-v1",
+      schema: "sdm3d-backup-v2",
       exportedAt: new Date().toISOString(),
       customers,
       orders,
+      inventory,
+      transactions,
+      quotes,
+      studioSettings: getStudioSettings(),
       pricingPrefs,
     },
     null,
@@ -225,8 +504,15 @@ export async function importBackupJson(jsonText) {
   }
   const customers = Array.isArray(parsed.customers) ? parsed.customers : [];
   const orders = Array.isArray(parsed.orders) ? parsed.orders : [];
+  const inventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
+  const transactions = Array.isArray(parsed.transactions) ? parsed.transactions : [];
+  const quotes = Array.isArray(parsed.quotes) ? parsed.quotes : [];
+
   let cCount = 0;
   let oCount = 0;
+  let iCount = 0;
+  let tCount = 0;
+  let qCount = 0;
 
   for (const c of customers) {
     if (c && c.name) {
@@ -236,9 +522,30 @@ export async function importBackupJson(jsonText) {
   }
   for (const o of orders) {
     if (o && (o.description || o.filename)) {
-      await saveOrder(o);
+      await putInStore(STORE_ORDERS, o);
       oCount += 1;
     }
+  }
+  for (const item of inventory) {
+    if (item && item.name) {
+      await saveInventoryItem(item, { logExpense: false });
+      iCount += 1;
+    }
+  }
+  for (const tx of transactions) {
+    if (tx && tx.description) {
+      await saveTransaction(tx);
+      tCount += 1;
+    }
+  }
+  for (const q of quotes) {
+    if (q && q.quoteNumber) {
+      await saveQuote(q);
+      qCount += 1;
+    }
+  }
+  if (parsed.studioSettings && typeof parsed.studioSettings === "object") {
+    saveStudioSettings(parsed.studioSettings);
   }
   if (parsed.pricingPrefs && typeof parsed.pricingPrefs === "object") {
     try {
@@ -247,7 +554,13 @@ export async function importBackupJson(jsonText) {
       // ignore storage errors
     }
   }
-  return { customersImported: cCount, ordersImported: oCount };
+  return {
+    customersImported: cCount,
+    ordersImported: oCount,
+    inventoryImported: iCount,
+    transactionsImported: tCount,
+    quotesImported: qCount,
+  };
 }
 
 function csvCell(val) {
@@ -259,6 +572,7 @@ export async function exportOrdersCsv() {
   const orders = await listOrders();
   const headers = [
     "Data",
+    "Entrega",
     "Cliente",
     "WhatsApp",
     "Peça",
@@ -272,12 +586,14 @@ export async function exportOrdersCsv() {
     "Preço Unit (R$)",
     "Total (R$)",
     "Lucro Total (R$)",
+    "Pagamento",
     "Status",
   ];
   const lines = [headers.map(csvCell).join(";")];
   for (const o of orders) {
     const row = [
       (o.createdAt || "").slice(0, 10),
+      o.dueDate || "",
       o.customerName,
       o.customerWhatsapp,
       o.description,
@@ -291,6 +607,7 @@ export async function exportOrdersCsv() {
       Number(o.priceUnit || 0).toFixed(2).replace(".", ","),
       Number(o.total || 0).toFixed(2).replace(".", ","),
       Number(o.profitTotal || 0).toFixed(2).replace(".", ","),
+      o.paymentStatus || "pending",
       o.status,
     ];
     lines.push(row.map(csvCell).join(";"));
@@ -300,11 +617,70 @@ export async function exportOrdersCsv() {
 
 export async function exportCustomersCsv() {
   const customers = await listCustomers();
-  const headers = ["Nome", "WhatsApp", "E-mail", "Endereço", "Notas", "Criado em"];
+  const headers = ["Nome", "WhatsApp", "E-mail", "CPF/CNPJ", "Endereço", "Notas", "Criado em"];
   const lines = [headers.map(csvCell).join(";")];
   for (const c of customers) {
     lines.push(
-      [c.name, c.whatsapp, c.email, c.address, c.notes, (c.createdAt || "").slice(0, 10)]
+      [c.name, c.whatsapp, c.email, c.document || "", c.address, c.notes, (c.createdAt || "").slice(0, 10)]
+        .map(csvCell)
+        .join(";")
+    );
+  }
+  return "\uFEFF" + lines.join("\r\n");
+}
+
+export async function exportInventoryCsv() {
+  const items = await listInventory();
+  const headers = [
+    "Tipo",
+    "Nome",
+    "Material/Categoria",
+    "Marca",
+    "Cor",
+    "Qtd",
+    "Unidade",
+    "Peso/Rolo (g)",
+    "Custo Unit (R$)",
+    "Preço Venda (R$)",
+    "Notas",
+  ];
+  const lines = [headers.map(csvCell).join(";")];
+  for (const i of items) {
+    lines.push(
+      [
+        i.kind,
+        i.name,
+        i.material || i.category,
+        i.brand,
+        i.colorName || i.colorHex,
+        i.qty,
+        i.unit,
+        i.weightPerRollG || "",
+        Number(i.unitCost || 0).toFixed(2).replace(".", ","),
+        Number(i.salePrice || 0).toFixed(2).replace(".", ","),
+        i.notes,
+      ]
+        .map(csvCell)
+        .join(";")
+    );
+  }
+  return "\uFEFF" + lines.join("\r\n");
+}
+
+export async function exportFinanceCsv() {
+  const txs = await listTransactions();
+  const headers = ["Data", "Tipo", "Categoria", "Descrição", "Valor (R$)", "Observações"];
+  const lines = [headers.map(csvCell).join(";")];
+  for (const tx of txs) {
+    lines.push(
+      [
+        tx.date,
+        tx.type === "income" ? "Entrada" : "Saída",
+        tx.category,
+        tx.description,
+        Number(tx.amount || 0).toFixed(2).replace(".", ","),
+        tx.notes,
+      ]
         .map(csvCell)
         .join(";")
     );

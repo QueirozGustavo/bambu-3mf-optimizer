@@ -10,7 +10,11 @@ import {
   translateMaterialIssue,
 } from "./i18n.js";
 import { buildCrmView } from "./crm.js";
+import { buildFinanceView } from "./finance.js";
+import { buildInventoryView } from "./inventory.js";
 import { buildCostsSheet, buildPricingPanel } from "./pricing.js";
+import { buildQuotesView } from "./quotes.js";
+import { buildUtilitiesView } from "./utilities.js";
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
@@ -1948,8 +1952,16 @@ if (resultFilter) {
 const viewOptimizer = document.getElementById("view-optimizer");
 const viewCostsSheet = document.getElementById("view-costs-sheet");
 const viewCrm = document.getElementById("view-crm");
+const viewInventory = document.getElementById("view-inventory");
+const viewFinance = document.getElementById("view-finance");
+const viewQuotes = document.getElementById("view-quotes");
+const viewUtilities = document.getElementById("view-utilities");
 const costsSheetMount = document.getElementById("costs-sheet-mount");
 const crmMount = document.getElementById("crm-mount");
+const inventoryMount = document.getElementById("inventory-mount");
+const financeMount = document.getElementById("finance-mount");
+const quotesMount = document.getElementById("quotes-mount");
+const utilitiesMount = document.getElementById("utilities-mount");
 const standalonePricingMount = document.getElementById("standalone-pricing-mount");
 
 let activeView = "optimizer";
@@ -2004,26 +2016,89 @@ function renderCrmView() {
   );
 }
 
+function renderInventoryView() {
+  if (!inventoryMount) return;
+  inventoryMount.replaceChildren(
+    buildInventoryView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+function renderFinanceView() {
+  if (!financeMount) return;
+  financeMount.replaceChildren(
+    buildFinanceView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+function renderQuotesView() {
+  if (!quotesMount) return;
+  quotesMount.replaceChildren(
+    buildQuotesView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+function renderUtilitiesView() {
+  if (!utilitiesMount) return;
+  utilitiesMount.replaceChildren(
+    buildUtilitiesView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+    })
+  );
+}
+
+const VALID_VIEWS = new Set(["optimizer", "costs", "crm", "inventory", "finance", "quotes", "utilities"]);
+
+function rerenderActiveSubView() {
+  if (activeView === "costs") renderCostsSheet();
+  else if (activeView === "crm") renderCrmView();
+  else if (activeView === "inventory") renderInventoryView();
+  else if (activeView === "finance") renderFinanceView();
+  else if (activeView === "quotes") renderQuotesView();
+  else if (activeView === "utilities") renderUtilitiesView();
+}
+
 function switchView(view) {
-  activeView = view === "costs" || view === "crm" ? view : "optimizer";
+  activeView = VALID_VIEWS.has(view) ? view : "optimizer";
   if (viewOptimizer) viewOptimizer.hidden = activeView !== "optimizer";
   if (viewCostsSheet) viewCostsSheet.hidden = activeView !== "costs";
   if (viewCrm) viewCrm.hidden = activeView !== "crm";
-  if (activeView === "costs") {
-    renderCostsSheet();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  } else if (activeView === "crm") {
-    renderCrmView();
+  if (viewInventory) viewInventory.hidden = activeView !== "inventory";
+  if (viewFinance) viewFinance.hidden = activeView !== "finance";
+  if (viewQuotes) viewQuotes.hidden = activeView !== "quotes";
+  if (viewUtilities) viewUtilities.hidden = activeView !== "utilities";
+
+  if (activeView !== "optimizer") {
+    rerenderActiveSubView();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   for (const item of document.querySelectorAll(".sidebar-nav .nav-item")) {
-    const isSheetLink = item.getAttribute("data-open-sheet") === "true";
-    const isCrmLink = item.getAttribute("data-open-crm") === "true";
-    if (activeView === "costs") {
-      item.classList.toggle("is-active", isSheetLink);
-    } else if (activeView === "crm") {
-      item.classList.toggle("is-active", isCrmLink);
-    } else if (isSheetLink || isCrmLink) {
+    const targetView =
+      item.getAttribute("data-open-view") ||
+      (item.getAttribute("data-open-sheet") === "true"
+        ? "costs"
+        : item.getAttribute("data-open-crm") === "true"
+          ? "crm"
+          : "");
+    if (activeView !== "optimizer") {
+      item.classList.toggle("is-active", targetView === activeView);
+    } else if (targetView) {
       item.classList.remove("is-active");
     }
   }
@@ -2031,12 +2106,16 @@ function switchView(view) {
 
 for (const navItem of document.querySelectorAll(".sidebar-nav .nav-item")) {
   navItem.addEventListener("click", (e) => {
-    if (navItem.getAttribute("data-open-sheet") === "true") {
+    const targetView =
+      navItem.getAttribute("data-open-view") ||
+      (navItem.getAttribute("data-open-sheet") === "true"
+        ? "costs"
+        : navItem.getAttribute("data-open-crm") === "true"
+          ? "crm"
+          : "");
+    if (targetView) {
       e.preventDefault();
-      switchView("costs");
-    } else if (navItem.getAttribute("data-open-crm") === "true") {
-      e.preventDefault();
-      switchView("crm");
+      switchView(targetView);
     } else if (activeView !== "optimizer") {
       switchView("optimizer");
     }
@@ -2049,11 +2128,7 @@ for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
     if (next && next !== getLang()) {
       setLang(next);
       renderStandalonePricing();
-      if (activeView === "costs") {
-        renderCostsSheet();
-      } else if (activeView === "crm") {
-        renderCrmView();
-      }
+      rerenderActiveSubView();
       if (renderedResults.length > 0) {
         rerenderAllCards();
       } else {
