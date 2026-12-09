@@ -33,6 +33,7 @@ def _asset_version(output_dir: Path) -> str:
         "finance.js",
         "quotes.js",
         "utilities.js",
+        "consignment.js",
         "offer_pdf.js",
         "worker.js",
     ):
@@ -50,7 +51,7 @@ def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
         html = html.replace('src="./app.js"', f'src="./app.js?v={ver}"')
         index_path.write_text(html, encoding="utf-8")
 
-    for js_name in ("app.js", "pricing.js", "crm.js", "inventory.js", "finance.js", "quotes.js", "utilities.js"):
+    for js_name in ("app.js", "pricing.js", "crm.js", "inventory.js", "finance.js", "quotes.js", "utilities.js", "consignment.js"):
         p = output_dir / js_name
         if p.is_file():
             js = p.read_text(encoding="utf-8")
@@ -62,6 +63,7 @@ def _stamp_cache_bust(output_dir: Path, ver: str) -> None:
             js = js.replace('from "./finance.js"', f'from "./finance.js?v={ver}"')
             js = js.replace('from "./quotes.js"', f'from "./quotes.js?v={ver}"')
             js = js.replace('from "./utilities.js"', f'from "./utilities.js?v={ver}"')
+            js = js.replace('from "./consignment.js"', f'from "./consignment.js?v={ver}"')
             js = js.replace('from "./offer_pdf.js"', f'from "./offer_pdf.js?v={ver}"')
             js = js.replace('new Worker("./worker.js"', f'new Worker("./worker.js?v={ver}"')
             p.write_text(js, encoding="utf-8")

@@ -4222,3 +4222,15 @@ html {
     padding: 4px;
   }
 }
+
+/* Consignment Check-In Panel */
+.studio-checkin-panel {
+  margin-top: 6px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--accent-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

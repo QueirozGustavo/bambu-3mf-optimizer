@@ -19,12 +19,14 @@
  */
 
 const DB_NAME = "sdm3d_studio_db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_CUSTOMERS = "customers";
 const STORE_ORDERS = "orders";
 const STORE_INVENTORY = "inventory";
 const STORE_TRANSACTIONS = "transactions";
 const STORE_QUOTES = "quotes";
+const STORE_CONSIGNMENT_STORES = "consignment_stores";
+const STORE_CONSIGNMENTS = "consignments";
 
 const STUDIO_STORAGE_KEY = "sdm3d_pricing_prefs_v1";
 const STUDIO_SETTINGS_KEY = "sdm3d_studio_settings_v1";
@@ -33,9 +35,11 @@ export const ORDER_STATUSES = ["quote", "approved", "printing", "delivered", "ca
 export const PAYMENT_STATUSES = ["pending", "partial", "paid"];
 export const INVENTORY_KINDS = ["filament", "product", "supply"];
 export const TRANSACTION_TYPES = ["income", "expense"];
+export const CONSIGNMENT_STATUSES = ["active", "settled", "returned"];
 
 export const DEFAULT_STUDIO_SETTINGS = {
   studioName: "Sala de Máquinas 3D",
+  senderEmail: "",
   sellerPhone: "",
   pixKey: "",
   currency: "BRL",
@@ -50,6 +54,8 @@ const memStores = {
   [STORE_INVENTORY]: new Map(),
   [STORE_TRANSACTIONS]: new Map(),
   [STORE_QUOTES]: new Map(),
+  [STORE_CONSIGNMENT_STORES]: new Map(),
+  [STORE_CONSIGNMENTS]: new Map(),
 };
 
 function hasIndexedDB() {
@@ -91,6 +97,15 @@ function openDB() {
       if (!db.objectStoreNames.contains(STORE_QUOTES)) {
         const qs = db.createObjectStore(STORE_QUOTES, { keyPath: "id" });
         qs.createIndex("createdAt", "createdAt", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_CONSIGNMENT_STORES)) {
+        const cs = db.createObjectStore(STORE_CONSIGNMENT_STORES, { keyPath: "id" });
+        cs.createIndex("name", "name", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_CONSIGNMENTS)) {
+        const cn = db.createObjectStore(STORE_CONSIGNMENTS, { keyPath: "id" });
+        cn.createIndex("storeId", "storeId", { unique: false });
+        cn.createIndex("status", "status", { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -447,6 +462,123 @@ export async function deleteQuote(id) {
 }
 
 // ---------------------------------------------------------------------------
+// Consignment Stores & Consignment Lots API
+// ---------------------------------------------------------------------------
+
+export async function listConsignmentStores() {
+  const rows = await getAllFromStore(STORE_CONSIGNMENT_STORES);
+  return rows.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "pt-BR"));
+}
+
+export async function saveConsignmentStore(data) {
+  const now = new Date().toISOString();
+  const name = String(data.name || "").trim();
+  if (!name) throw new Error("Store name is required");
+  const record = {
+    id: data.id || makeId("store"),
+    name,
+    contactName: String(data.contactName || "").trim(),
+    email: String(data.email || "").trim(),
+    whatsapp: String(data.whatsapp || "").trim(),
+    document: String(data.document || "").trim(),
+    address: String(data.address || "").trim(),
+    commissionPct: Math.min(100, Math.max(0, Number(data.commissionPct) || 0)),
+    notes: String(data.notes || "").trim(),
+    createdAt: data.createdAt || now,
+    updatedAt: now,
+  };
+  return putInStore(STORE_CONSIGNMENT_STORES, record);
+}
+
+export async function deleteConsignmentStore(id) {
+  if (!id) return;
+  return deleteFromStore(STORE_CONSIGNMENT_STORES, id);
+}
+
+export async function listConsignments() {
+  const rows = await getAllFromStore(STORE_CONSIGNMENTS);
+  return rows.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+}
+
+export async function saveConsignment(data) {
+  const now = new Date().toISOString();
+  const qtyLeft = Math.max(0, Number(data.qtyLeft) || 0);
+  const qtySold = Math.max(0, Number(data.qtySold) || 0);
+  const qtyLost = Math.max(0, Number(data.qtyLost) || 0);
+  const qtyReturned = Math.max(0, Number(data.qtyReturned) || 0);
+  const qtyInStore = Math.max(0, qtyLeft - qtySold - qtyLost - qtyReturned);
+  const unitPrice = Math.max(0, Number(data.unitPrice) || 0);
+  const commissionPct = Math.min(100, Math.max(0, Number(data.commissionPct) || 0));
+  const netUnitForSold = unitPrice * (1 - commissionPct / 100);
+  // Lost items are charged 100% of unitPrice (store bears full loss responsibility per contract)
+  const amountDue = Number((qtySold * netUnitForSold + qtyLost * unitPrice).toFixed(2));
+  const amountPaid = Math.max(0, Number(data.amountPaid) || 0);
+  const status = CONSIGNMENT_STATUSES.includes(data.status)
+    ? data.status
+    : qtyInStore === 0 && amountPaid >= amountDue
+      ? "settled"
+      : "active";
+
+  const record = {
+    id: data.id || makeId("cons"),
+    contractNumber: String(data.contractNumber || `CONS-${Date.now().toString().slice(-5)}`).trim(),
+    storeId: String(data.storeId || ""),
+    storeName: String(data.storeName || "").trim() || "Estabelecimento",
+    storeEmail: String(data.storeEmail || "").trim(),
+    storeDocument: String(data.storeDocument || "").trim(),
+    storeContact: String(data.storeContact || "").trim(),
+    storeAddress: String(data.storeAddress || "").trim(),
+    itemName: String(data.itemName || "").trim() || "Chaveiros 3D",
+    qtyLeft,
+    qtySold,
+    qtyLost,
+    qtyReturned,
+    qtyInStore,
+    unitPrice,
+    commissionPct,
+    amountDue,
+    amountPaid,
+    startDate: String(data.startDate || now.slice(0, 10)).slice(0, 10),
+    nextCheckDate: String(data.nextCheckDate || "").slice(0, 10),
+    contractSentAt: String(data.contractSentAt || ""),
+    status,
+    notes: String(data.notes || "").trim(),
+    createdAt: data.createdAt || now,
+    updatedAt: now,
+  };
+  return putInStore(STORE_CONSIGNMENTS, record);
+}
+
+export async function recordConsignmentPayment(id, paymentAmount) {
+  const all = await listConsignments();
+  const existing = all.find((c) => c.id === id);
+  if (!existing) return null;
+  const add = Math.max(0, Number(paymentAmount) || 0);
+  if (add <= 0) return existing;
+  const updated = await saveConsignment({
+    ...existing,
+    amountPaid: Number(((Number(existing.amountPaid) || 0) + add).toFixed(2)),
+  });
+  const settings = getStudioSettings();
+  if (settings.autoSyncFinance) {
+    await saveTransaction({
+      type: "income",
+      category: "Consignados",
+      description: `Acerto consignação #${updated.contractNumber} — ${updated.storeName}`,
+      amount: add,
+      date: new Date().toISOString().slice(0, 10),
+      notes: `${updated.itemName} (vendidos: ${updated.qtySold}, perdas: ${updated.qtyLost})`,
+    });
+  }
+  return updated;
+}
+
+export async function deleteConsignment(id) {
+  if (!id) return;
+  return deleteFromStore(STORE_CONSIGNMENTS, id);
+}
+
+// ---------------------------------------------------------------------------
 // WhatsApp URL helper
 // ---------------------------------------------------------------------------
 
@@ -466,12 +598,14 @@ export function buildWhatsAppUrl(phone, text) {
 // ---------------------------------------------------------------------------
 
 export async function exportBackupJson() {
-  const [customers, orders, inventory, transactions, quotes] = await Promise.all([
+  const [customers, orders, inventory, transactions, quotes, consignmentStores, consignments] = await Promise.all([
     listCustomers(),
     listOrders(),
     listInventory(),
     listTransactions(),
     listQuotes(),
+    listConsignmentStores(),
+    listConsignments(),
   ]);
   let pricingPrefs = null;
   try {
@@ -482,13 +616,15 @@ export async function exportBackupJson() {
   }
   return JSON.stringify(
     {
-      schema: "sdm3d-backup-v2",
+      schema: "sdm3d-backup-v3",
       exportedAt: new Date().toISOString(),
       customers,
       orders,
       inventory,
       transactions,
       quotes,
+      consignmentStores,
+      consignments,
       studioSettings: getStudioSettings(),
       pricingPrefs,
     },
@@ -507,6 +643,8 @@ export async function importBackupJson(jsonText) {
   const inventory = Array.isArray(parsed.inventory) ? parsed.inventory : [];
   const transactions = Array.isArray(parsed.transactions) ? parsed.transactions : [];
   const quotes = Array.isArray(parsed.quotes) ? parsed.quotes : [];
+  const consignmentStores = Array.isArray(parsed.consignmentStores) ? parsed.consignmentStores : [];
+  const consignments = Array.isArray(parsed.consignments) ? parsed.consignments : [];
 
   let cCount = 0;
   let oCount = 0;
@@ -542,6 +680,16 @@ export async function importBackupJson(jsonText) {
     if (q && q.quoteNumber) {
       await saveQuote(q);
       qCount += 1;
+    }
+  }
+  for (const st of consignmentStores) {
+    if (st && st.name) {
+      await saveConsignmentStore(st);
+    }
+  }
+  for (const cn of consignments) {
+    if (cn && cn.itemName) {
+      await saveConsignment(cn);
     }
   }
   if (parsed.studioSettings && typeof parsed.studioSettings === "object") {

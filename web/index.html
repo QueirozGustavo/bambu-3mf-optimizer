@@ -93,6 +93,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
             <span data-i18n="navInventory">Estoque</span>
           </a>
+          <a class="nav-item" href="#consignment" data-nav="consignment" data-open-view="consignment">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l2-4h14l2 4"/><path d="M3 9v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9"/><path d="M9 13h6"/></svg>
+            <span data-i18n="navConsignment">Consignados</span>
+          </a>
           <a class="nav-item" href="#finance" data-nav="finance" data-open-view="finance">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
             <span data-i18n="navFinance">Financeiro &amp; PIX</span>
@@ -213,6 +217,10 @@
 
           <section id="view-utilities" class="costs-sheet-view" aria-label="Production Utilities" hidden>
             <div id="utilities-mount"></div>
+          </section>
+
+          <section id="view-consignment" class="costs-sheet-view" aria-label="Consignment Management" hidden>
+            <div id="consignment-mount"></div>
           </section>
 
           <div id="view-optimizer">

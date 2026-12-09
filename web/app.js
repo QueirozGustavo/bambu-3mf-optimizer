@@ -9,6 +9,7 @@ import {
   t,
   translateMaterialIssue,
 } from "./i18n.js";
+import { buildConsignmentView } from "./consignment.js";
 import { buildCrmView } from "./crm.js";
 import { buildFinanceView } from "./finance.js";
 import { buildInventoryView } from "./inventory.js";
@@ -1956,12 +1957,14 @@ const viewInventory = document.getElementById("view-inventory");
 const viewFinance = document.getElementById("view-finance");
 const viewQuotes = document.getElementById("view-quotes");
 const viewUtilities = document.getElementById("view-utilities");
+const viewConsignment = document.getElementById("view-consignment");
 const costsSheetMount = document.getElementById("costs-sheet-mount");
 const crmMount = document.getElementById("crm-mount");
 const inventoryMount = document.getElementById("inventory-mount");
 const financeMount = document.getElementById("finance-mount");
 const quotesMount = document.getElementById("quotes-mount");
 const utilitiesMount = document.getElementById("utilities-mount");
+const consignmentMount = document.getElementById("consignment-mount");
 const standalonePricingMount = document.getElementById("standalone-pricing-mount");
 
 let activeView = "optimizer";
@@ -2063,7 +2066,19 @@ function renderUtilitiesView() {
   );
 }
 
-const VALID_VIEWS = new Set(["optimizer", "costs", "crm", "inventory", "finance", "quotes", "utilities"]);
+function renderConsignmentView() {
+  if (!consignmentMount) return;
+  consignmentMount.replaceChildren(
+    buildConsignmentView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+const VALID_VIEWS = new Set(["optimizer", "costs", "crm", "inventory", "finance", "quotes", "utilities", "consignment"]);
 
 function rerenderActiveSubView() {
   if (activeView === "costs") renderCostsSheet();
@@ -2072,6 +2087,7 @@ function rerenderActiveSubView() {
   else if (activeView === "finance") renderFinanceView();
   else if (activeView === "quotes") renderQuotesView();
   else if (activeView === "utilities") renderUtilitiesView();
+  else if (activeView === "consignment") renderConsignmentView();
 }
 
 function switchView(view) {
@@ -2083,6 +2099,7 @@ function switchView(view) {
   if (viewFinance) viewFinance.hidden = activeView !== "finance";
   if (viewQuotes) viewQuotes.hidden = activeView !== "quotes";
   if (viewUtilities) viewUtilities.hidden = activeView !== "utilities";
+  if (viewConsignment) viewConsignment.hidden = activeView !== "consignment";
 
   if (activeView !== "optimizer") {
     rerenderActiveSubView();

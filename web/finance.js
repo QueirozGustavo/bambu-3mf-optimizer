@@ -424,6 +424,10 @@ export function buildFinanceView({ t, getLang, onBack, onDataChanged }) {
     const form = el("form", "studio-form-grid");
     const nameInp = el("input", "pricing-input");
     nameInp.value = s.studioName || "";
+    const emailInp = el("input", "pricing-input");
+    emailInp.type = "email";
+    emailInp.placeholder = "estudio@example.com";
+    emailInp.value = s.senderEmail || "";
     const phoneInp = el("input", "pricing-input");
     phoneInp.placeholder = "(11) 99999-9999";
     phoneInp.value = s.sellerPhone || "";
@@ -458,6 +462,7 @@ export function buildFinanceView({ t, getLang, onBack, onDataChanged }) {
 
     form.append(
       mk(isPt ? "Nome do Estúdio / Vendedor" : "Studio / Seller Name", nameInp),
+      mk(isPt ? "E-mail remetente (Contratos)" : "Sender Email (Contracts)", emailInp),
       mk(isPt ? "WhatsApp / Telefone" : "WhatsApp / Phone", phoneInp),
       mk(isPt ? "Chave PIX (enviada no orçamento)" : "PIX Key (included in quotes)", pixInp),
       mk(isPt ? "Moeda padrão" : "Default Currency", currSel),
@@ -487,6 +492,7 @@ export function buildFinanceView({ t, getLang, onBack, onDataChanged }) {
       e.preventDefault();
       saveStudioSettings({
         studioName: nameInp.value.trim() || "Sala de Máquinas 3D",
+        senderEmail: emailInp.value.trim(),
         sellerPhone: phoneInp.value.trim(),
         pixKey: pixInp.value.trim(),
         currency: currSel.value,
