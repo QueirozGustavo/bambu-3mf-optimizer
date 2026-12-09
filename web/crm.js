@@ -10,10 +10,14 @@ import {
   exportBackupJson,
   exportCustomersCsv,
   exportOrdersCsv,
+  formatMoney,
+  getStudioSettings,
   importBackupJson,
   listCustomers,
   listOrders,
   saveCustomer,
+  saveOrder,
+  updateOrderPayment,
   updateOrderStatus,
 } from "./db.js";
 import { openCommercialOfferPdf } from "./offer_pdf.js";
@@ -26,13 +30,7 @@ function el(tag, className, text) {
 }
 
 function fmtBRL(value, lang = "pt") {
-  const n = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat(lang === "pt" ? "pt-BR" : "en-US", {
-    style: "currency",
-    currency: "BRL",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(n);
+  return formatMoney(value, lang);
 }
 
 function downloadTextFile(filename, text, mime) {
@@ -51,11 +49,16 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
   const lang = getLang();
   const root = el("div", "sheet-wrap crm-wrap");
 
+  const isPt = lang === "pt";
+  const nowDate = new Date();
   const state = {
-    tab: "orders", // "orders" | "customers"
-    statusFilter: "all",
+    tab: "orders", // "orders" | "calendar" | "customers"
+    statusFilter: "all", // "all" | "overdue" | "urgent" | "unpaid" | ORDER_STATUSES
     search: "",
     editingCustomer: null,
+    newOrderOpen: false,
+    calYear: nowDate.getFullYear(),
+    calMonth: nowDate.getMonth(),
     customers: [],
     orders: [],
   };
@@ -82,6 +85,8 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
   headLeft.append(backBtn, el("h1", "sheet-title", t("crmTitle")), el("p", "sheet-sub", t("crmSub")));
 
   const headRight = el("div", "sheet-head-right crm-header-actions");
+  const btnNewOrder = el("button", "btn btn-primary btn-sm", isPt ? "+ Novo pedido" : "+ New order");
+  btnNewOrder.type = "button";
   const btnCsv = el("button", "btn btn-secondary btn-sm", t("crmExportCsv"));
   btnCsv.type = "button";
   const btnBackup = el("button", "btn btn-secondary btn-sm", t("crmBackupJson"));
@@ -94,7 +99,7 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
   importInput.className = "file-input-hidden";
 
   const feedbackMsg = el("span", "crm-feedback");
-  headRight.append(btnCsv, btnBackup, btnImport, importInput);
+  headRight.append(btnNewOrder, btnCsv, btnBackup, btnImport, importInput);
   header.append(headLeft, headRight);
   root.append(header);
 
@@ -107,9 +112,11 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
   const tabsWrap = el("div", "lang-switch");
   const tabOrders = el("button", "lang-btn is-active", t("crmTabOrders"));
   tabOrders.type = "button";
+  const tabCalendar = el("button", "lang-btn", isPt ? "Calendário" : "Calendar");
+  tabCalendar.type = "button";
   const tabCustomers = el("button", "lang-btn", t("crmTabCustomers"));
   tabCustomers.type = "button";
-  tabsWrap.append(tabOrders, tabCustomers);
+  tabsWrap.append(tabOrders, tabCalendar, tabCustomers);
 
   const searchInp = document.createElement("input");
   searchInp.type = "search";
@@ -133,18 +140,22 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
     }, 3000);
   }
 
-  tabOrders.addEventListener("click", () => {
-    state.tab = "orders";
-    tabOrders.classList.add("is-active");
-    tabCustomers.classList.remove("is-active");
+  function setActiveTab(nextTab) {
+    state.tab = nextTab;
+    tabOrders.classList.toggle("is-active", nextTab === "orders");
+    tabCalendar.classList.toggle("is-active", nextTab === "calendar");
+    tabCustomers.classList.toggle("is-active", nextTab === "customers");
     renderBody();
-  });
+  }
 
-  tabCustomers.addEventListener("click", () => {
-    state.tab = "customers";
-    tabCustomers.classList.add("is-active");
-    tabOrders.classList.remove("is-active");
-    renderBody();
+  tabOrders.addEventListener("click", () => setActiveTab("orders"));
+  tabCalendar.addEventListener("click", () => setActiveTab("calendar"));
+  tabCustomers.addEventListener("click", () => setActiveTab("customers"));
+
+  btnNewOrder.addEventListener("click", () => {
+    state.newOrderOpen = !state.newOrderOpen;
+    if (state.tab !== "orders") setActiveTab("orders");
+    else renderBody();
   });
 
   btnCsv.addEventListener("click", async () => {
@@ -182,20 +193,37 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
     }
   });
 
+  function isOverdue(o) {
+    if (!o.dueDate || o.status === "delivered" || o.status === "cancelled") return false;
+    return o.dueDate < new Date().toISOString().slice(0, 10);
+  }
+
+  function isUrgent(o) {
+    if (!o.dueDate || o.status === "delivered" || o.status === "cancelled") return false;
+    const today = new Date().toISOString().slice(0, 10);
+    const alertDays = getStudioSettings().deadlineAlertDays || 3;
+    const limit = new Date(Date.now() + alertDays * 86400000).toISOString().slice(0, 10);
+    return o.dueDate >= today && o.dueDate <= limit;
+  }
+
   function renderKpis() {
     kpiStrip.replaceChildren();
-    const activeQuotes = state.orders.filter((o) => o.status === "quote" || o.status === "approved").length;
-    const printing = state.orders.filter((o) => o.status === "printing").length;
+    const activeOrders = state.orders.filter((o) => o.status !== "delivered" && o.status !== "cancelled");
+    const overdueCount = activeOrders.filter(isOverdue).length;
+    const receivable = activeOrders
+      .filter((o) => o.paymentStatus !== "paid")
+      .reduce((s, o) => s + (Number(o.total) || 0), 0);
     const delivered = state.orders.filter((o) => o.status === "delivered");
     const revenue = delivered.reduce((s, o) => s + (Number(o.total) || 0), 0);
     const profit = delivered.reduce((s, o) => s + (Number(o.profitTotal) || 0), 0);
+    const marginPct = revenue > 0 ? Math.round((profit / revenue) * 100) : 0;
 
     const kpis = [
-      [t("crmKpiCustomers"), String(state.customers.length)],
-      [t("crmKpiQuotes"), String(activeQuotes)],
-      [t("crmKpiPrinting"), String(printing)],
+      [isPt ? "Pedidos ativos" : "Active orders", String(activeOrders.length)],
+      [isPt ? "Atrasados" : "Overdue", String(overdueCount)],
+      [isPt ? "A receber" : "Receivable", fmtBRL(receivable, lang)],
       [t("crmKpiRevenue"), fmtBRL(revenue, lang)],
-      [t("crmKpiProfit"), fmtBRL(profit, lang)],
+      [t("crmKpiProfit"), `${fmtBRL(profit, lang)}${revenue > 0 ? ` (${marginPct}%)` : ""}`],
     ];
     for (const [label, val] of kpis) {
       const box = el("div", "crm-kpi-card");
@@ -204,12 +232,142 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
     }
   }
 
+  function renderQuickOrderForm() {
+    const card = el("div", "sheet-card studio-inline-card");
+    card.append(el("h3", "studio-card-title", isPt ? "Novo Pedido Rápido" : "Quick New Order"));
+    const form = el("form", "studio-form-grid");
+
+    const mk = (lbl, node) => {
+      const w = el("label", "pricing-field");
+      w.append(el("span", "pricing-label", lbl), node);
+      return w;
+    };
+
+    const custSel = el("select", "pricing-input");
+    const c0 = document.createElement("option");
+    c0.value = "";
+    c0.textContent = isPt ? "— Selecionar cliente —" : "— Select customer —";
+    custSel.append(c0);
+    for (const c of state.customers) {
+      const opt = document.createElement("option");
+      opt.value = c.id;
+      opt.textContent = c.name;
+      custSel.append(opt);
+    }
+
+    const clientInp = el("input", "pricing-input");
+    clientInp.required = true;
+    clientInp.placeholder = isPt ? "Nome do cliente *" : "Customer name *";
+
+    const waInp = el("input", "pricing-input");
+    waInp.placeholder = "(11) 99999-9999";
+
+    custSel.addEventListener("change", () => {
+      const c = state.customers.find((x) => x.id === custSel.value);
+      if (c) {
+        clientInp.value = c.name;
+        waInp.value = c.whatsapp || "";
+      }
+    });
+
+    const descInp = el("input", "pricing-input");
+    descInp.required = true;
+    descInp.placeholder = isPt ? "Do que se trata o pedido? *" : "Order description *";
+
+    const totalInp = el("input", "pricing-input mono");
+    totalInp.type = "number";
+    totalInp.min = "0";
+    totalInp.step = "0.01";
+    totalInp.placeholder = "0.00";
+
+    const costInp = el("input", "pricing-input mono");
+    costInp.type = "number";
+    costInp.min = "0";
+    costInp.step = "0.01";
+    costInp.placeholder = "0.00";
+
+    const dueInp = el("input", "pricing-input");
+    dueInp.type = "date";
+    dueInp.value = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+
+    const paySel = el("select", "pricing-input");
+    for (const [val, lbl] of [
+      ["pending", isPt ? "A pagar" : "Unpaid"],
+      ["partial", isPt ? "Sinal (50%)" : "Partial"],
+      ["paid", isPt ? "Pago" : "Paid"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      paySel.append(opt);
+    }
+
+    form.append(
+      mk(isPt ? "Cliente cadastrado" : "Saved customer", custSel),
+      mk(isPt ? "Cliente *" : "Customer *", clientInp),
+      mk("WhatsApp", waInp),
+      mk(isPt ? "Descrição da peça *" : "Description *", descInp),
+      mk(isPt ? "Valor total" : "Total price", totalInp),
+      mk(isPt ? "Custo estimado" : "Est. cost", costInp),
+      mk(isPt ? "Prazo de entrega" : "Due date", dueInp),
+      mk(isPt ? "Pagamento" : "Payment", paySel)
+    );
+
+    const actions = el("div", "studio-form-actions studio-form-span");
+    const submitBtn = el("button", "btn btn-primary btn-sm", isPt ? "Criar pedido" : "Create order");
+    submitBtn.type = "submit";
+    const cancelBtn = el("button", "btn btn-ghost btn-sm", isPt ? "Cancelar" : "Cancel");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => {
+      state.newOrderOpen = false;
+      renderBody();
+    });
+    actions.append(submitBtn, cancelBtn);
+    form.append(actions);
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const total = Number(totalInp.value) || 0;
+      const cost = Number(costInp.value) || 0;
+      await saveOrder({
+        customerId: custSel.value,
+        customerName: clientInp.value,
+        customerWhatsapp: waInp.value,
+        description: descInp.value,
+        qty: 1,
+        costUnit: cost,
+        priceUnit: total,
+        total,
+        profitTotal: Math.max(0, total - cost),
+        dueDate: dueInp.value,
+        paymentStatus: paySel.value,
+        status: "approved",
+      });
+      state.newOrderOpen = false;
+      showToast(isPt ? "Pedido criado!" : "Order created!");
+      await reload();
+      if (typeof onDataChanged === "function") onDataChanged();
+    });
+
+    card.append(form);
+    return card;
+  }
+
   function renderOrdersTab() {
     const wrap = el("div", "crm-section");
+    if (state.newOrderOpen) {
+      wrap.append(renderQuickOrderForm());
+    }
 
-    // Status filter pills
+    // Status + urgency filter pills
     const filterBar = el("div", "crm-filter-pills");
-    const statuses = [["all", t("crmFilterAll")], ...ORDER_STATUSES.map((s) => [s, statusLabel(s)])];
+    const statuses = [
+      ["all", t("crmFilterAll")],
+      ["overdue", isPt ? "Atrasados" : "Overdue"],
+      ["urgent", isPt ? "Urgentes" : "Urgent"],
+      ["unpaid", isPt ? "A pagar" : "Unpaid"],
+      ...ORDER_STATUSES.map((s) => [s, statusLabel(s)]),
+    ];
     for (const [stKey, stLabel] of statuses) {
       const pill = el("button", `cat-pill${state.statusFilter === stKey ? " is-active" : ""}`, stLabel);
       pill.type = "button";
@@ -222,7 +380,15 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
     wrap.append(filterBar);
 
     const filtered = state.orders.filter((o) => {
-      if (state.statusFilter !== "all" && o.status !== state.statusFilter) return false;
+      if (state.statusFilter === "overdue" && !isOverdue(o)) return false;
+      else if (state.statusFilter === "urgent" && !isUrgent(o)) return false;
+      else if (state.statusFilter === "unpaid" && (o.paymentStatus === "paid" || o.status === "cancelled")) return false;
+      else if (
+        !["all", "overdue", "urgent", "unpaid"].includes(state.statusFilter) &&
+        o.status !== state.statusFilter
+      ) {
+        return false;
+      }
       if (!state.search) return true;
       const hay = `${o.customerName} ${o.description} ${o.filename} ${o.material} ${o.channel}`.toLowerCase();
       return hay.includes(state.search);
@@ -256,7 +422,13 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
     const tbody = document.createElement("tbody");
     for (const o of filtered) {
       const tr = document.createElement("tr");
-      tr.append(el("td", "crm-mono", (o.createdAt || "").slice(0, 10)));
+      const tdDate = el("td", "crm-mono");
+      tdDate.append(el("div", "", (o.createdAt || "").slice(0, 10)));
+      if (o.dueDate) {
+        const dueCls = isOverdue(o) ? "crm-due-late" : isUrgent(o) ? "crm-due-soon" : "crm-sub-cell";
+        tdDate.append(el("div", dueCls, `${isPt ? "Ent." : "Due"} ${o.dueDate.slice(5)}`));
+      }
+      tr.append(tdDate);
 
       const tdClient = el("td", "sheet-mat-name");
       tdClient.append(el("div", "", o.customerName || "—"));
@@ -283,7 +455,23 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
         tdSpec.append(el("div", "crm-sub-cell", `${o.spoolLabel}${deductedNote}`));
       }
       tr.append(tdSpec);
-      tr.append(el("td", "crm-mono crm-strong", fmtBRL(o.total, lang)));
+      const tdTotal = el("td", "crm-mono crm-strong");
+      tdTotal.append(el("div", "", fmtBRL(o.total, lang)));
+      const payBtn = el(
+        "button",
+        `studio-pay-pill${o.paymentStatus === "paid" ? " is-paid" : ""}`,
+        o.paymentStatus === "paid" ? (isPt ? "Pago" : "Paid") : isPt ? "Pendente" : "Unpaid"
+      );
+      payBtn.type = "button";
+      payBtn.title = isPt ? "Clique para alternar pagamento" : "Click to toggle payment";
+      payBtn.addEventListener("click", async () => {
+        const nextPay = o.paymentStatus === "paid" ? "pending" : "paid";
+        await updateOrderPayment(o.id, nextPay);
+        await reload();
+        if (typeof onDataChanged === "function") onDataChanged();
+      });
+      tdTotal.append(payBtn);
+      tr.append(tdTotal);
       tr.append(el("td", "crm-mono", fmtBRL(o.profitTotal, lang)));
 
       const tdStatus = el("td");
@@ -491,9 +679,94 @@ export function buildCrmView({ t, getLang, onBack, onDataChanged }) {
     return wrap;
   }
 
+  function renderCalendarTab() {
+    const wrap = el("div", "crm-section");
+    const card = el("div", "sheet-card studio-inline-card");
+
+    const calHead = el("div", "studio-items-head");
+    const monthTitle = new Intl.DateTimeFormat(isPt ? "pt-BR" : "en-US", {
+      month: "long",
+      year: "numeric",
+    }).format(new Date(state.calYear, state.calMonth, 1));
+
+    const nav = el("div", "studio-month-bar");
+    const prev = el("button", "btn btn-ghost btn-xs", "‹");
+    prev.type = "button";
+    prev.addEventListener("click", () => {
+      state.calMonth -= 1;
+      if (state.calMonth < 0) {
+        state.calMonth = 11;
+        state.calYear -= 1;
+      }
+      renderBody();
+    });
+    const todayBtn = el("button", "btn btn-ghost btn-xs", isPt ? "Hoje" : "Today");
+    todayBtn.type = "button";
+    todayBtn.addEventListener("click", () => {
+      const d = new Date();
+      state.calYear = d.getFullYear();
+      state.calMonth = d.getMonth();
+      renderBody();
+    });
+    const next = el("button", "btn btn-ghost btn-xs", "›");
+    next.type = "button";
+    next.addEventListener("click", () => {
+      state.calMonth += 1;
+      if (state.calMonth > 11) {
+        state.calMonth = 0;
+        state.calYear += 1;
+      }
+      renderBody();
+    });
+    nav.append(prev, todayBtn, next);
+    calHead.append(el("h3", "studio-card-title", monthTitle), nav);
+    card.append(calHead);
+
+    const weekdays = isPt ? ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const grid = el("div", "studio-cal-grid");
+    for (const w of weekdays) grid.append(el("div", "studio-cal-head", w));
+
+    const firstDay = new Date(state.calYear, state.calMonth, 1).getDay();
+    const daysInMonth = new Date(state.calYear, state.calMonth + 1, 0).getDate();
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    for (let i = 0; i < firstDay; i++) {
+      grid.append(el("div", "studio-cal-cell is-empty"));
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const cell = el("div", `studio-cal-cell${iso === todayStr ? " is-today" : ""}`);
+      cell.append(el("span", "studio-cal-day", String(day)));
+
+      const dayOrders = state.orders.filter((o) => o.dueDate === iso && o.status !== "cancelled");
+      for (const o of dayOrders.slice(0, 3)) {
+        const chip = el(
+          "div",
+          `studio-cal-chip${o.status === "delivered" ? " is-done" : isOverdue(o) ? " is-late" : ""}`,
+          `${o.customerName}: ${o.description}`
+        );
+        chip.title = `${o.customerName} — ${o.description} (${fmtBRL(o.total, lang)})`;
+        cell.append(chip);
+      }
+      if (dayOrders.length > 3) {
+        cell.append(el("span", "crm-sub-cell", `+${dayOrders.length - 3}`));
+      }
+      grid.append(cell);
+    }
+
+    card.append(grid);
+    wrap.append(card);
+    return wrap;
+  }
+
   function renderBody() {
     bodyContainer.replaceChildren(
-      state.tab === "customers" ? renderCustomersTab() : renderOrdersTab()
+      state.tab === "customers"
+        ? renderCustomersTab()
+        : state.tab === "calendar"
+          ? renderCalendarTab()
+          : renderOrdersTab()
     );
   }
 

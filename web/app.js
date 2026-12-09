@@ -9,9 +9,13 @@ import {
   t,
   translateMaterialIssue,
 } from "./i18n.js";
+import { buildConsignmentView } from "./consignment.js";
 import { buildCrmView } from "./crm.js";
+import { buildFinanceView } from "./finance.js";
 import { buildCostsSheet, buildPricingPanel } from "./pricing.js";
+import { buildQuotesView } from "./quotes.js";
 import { buildSpoolsView } from "./spools.js";
+import { buildUtilitiesView } from "./utilities.js";
 
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
@@ -2462,9 +2466,17 @@ const viewPricing = document.getElementById("view-pricing");
 const viewCostsSheet = document.getElementById("view-costs-sheet");
 const viewCrm = document.getElementById("view-crm");
 const viewSpools = document.getElementById("view-spools");
+const viewQuotes = document.getElementById("view-quotes");
+const viewConsignment = document.getElementById("view-consignment");
+const viewFinance = document.getElementById("view-finance");
+const viewUtilities = document.getElementById("view-utilities");
 const costsSheetMount = document.getElementById("costs-sheet-mount");
 const crmMount = document.getElementById("crm-mount");
 const spoolsMount = document.getElementById("spools-mount");
+const quotesMount = document.getElementById("quotes-mount");
+const consignmentMount = document.getElementById("consignment-mount");
+const financeMount = document.getElementById("finance-mount");
+const utilitiesMount = document.getElementById("utilities-mount");
 const standalonePricingMount = document.getElementById("standalone-pricing-mount");
 
 let activeView = "optimizer";
@@ -2533,66 +2545,124 @@ function renderSpoolsView() {
   );
 }
 
+function renderQuotesView() {
+  if (!quotesMount) return;
+  quotesMount.replaceChildren(
+    buildQuotesView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+function renderConsignmentView() {
+  if (!consignmentMount) return;
+  consignmentMount.replaceChildren(
+    buildConsignmentView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+function renderFinanceView() {
+  if (!financeMount) return;
+  financeMount.replaceChildren(
+    buildFinanceView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+      onDataChanged: () => renderStandalonePricing(),
+    })
+  );
+}
+
+function renderUtilitiesView() {
+  if (!utilitiesMount) return;
+  utilitiesMount.replaceChildren(
+    buildUtilitiesView({
+      t,
+      getLang,
+      onBack: () => switchView("optimizer"),
+    })
+  );
+}
+
+const VALID_VIEWS = new Set([
+  "optimizer",
+  "pricing",
+  "costs",
+  "crm",
+  "spools",
+  "quotes",
+  "consignment",
+  "finance",
+  "utilities",
+]);
+
+function rerenderActiveSubView() {
+  if (activeView === "pricing") renderStandalonePricing();
+  else if (activeView === "costs") renderCostsSheet();
+  else if (activeView === "crm") renderCrmView();
+  else if (activeView === "spools") renderSpoolsView();
+  else if (activeView === "quotes") renderQuotesView();
+  else if (activeView === "consignment") renderConsignmentView();
+  else if (activeView === "finance") renderFinanceView();
+  else if (activeView === "utilities") renderUtilitiesView();
+}
+
 function switchView(view) {
-  activeView =
-    view === "pricing" || view === "costs" || view === "crm" || view === "spools"
-      ? view
-      : "optimizer";
+  activeView = VALID_VIEWS.has(view) ? view : "optimizer";
   if (viewOptimizer) viewOptimizer.hidden = activeView !== "optimizer";
   if (viewPricing) viewPricing.hidden = activeView !== "pricing";
   if (viewCostsSheet) viewCostsSheet.hidden = activeView !== "costs";
   if (viewCrm) viewCrm.hidden = activeView !== "crm";
   if (viewSpools) viewSpools.hidden = activeView !== "spools";
-  if (activeView === "pricing") {
-    renderStandalonePricing();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  } else if (activeView === "costs") {
-    renderCostsSheet();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  } else if (activeView === "crm") {
-    renderCrmView();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  } else if (activeView === "spools") {
-    renderSpoolsView();
+  if (viewQuotes) viewQuotes.hidden = activeView !== "quotes";
+  if (viewConsignment) viewConsignment.hidden = activeView !== "consignment";
+  if (viewFinance) viewFinance.hidden = activeView !== "finance";
+  if (viewUtilities) viewUtilities.hidden = activeView !== "utilities";
+
+  if (activeView !== "optimizer") {
+    rerenderActiveSubView();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   for (const item of document.querySelectorAll(".topnav .nav-item")) {
-    const isPricingLink = item.getAttribute("data-open-pricing") === "true";
-    const isSheetLink = item.getAttribute("data-open-sheet") === "true";
-    const isCrmLink = item.getAttribute("data-open-crm") === "true";
-    const isSpoolsLink = item.getAttribute("data-open-spools") === "true";
-    const isOptLink = item.getAttribute("data-nav") === "optimizer";
-    if (activeView === "pricing") {
-      item.classList.toggle("is-active", isPricingLink);
-    } else if (activeView === "costs") {
-      item.classList.toggle("is-active", isSheetLink);
-    } else if (activeView === "crm") {
-      item.classList.toggle("is-active", isCrmLink);
-    } else if (activeView === "spools") {
-      item.classList.toggle("is-active", isSpoolsLink);
-    } else {
-      item.classList.toggle("is-active", isOptLink);
-    }
+    const targetView =
+      item.getAttribute("data-open-view") ||
+      (item.getAttribute("data-open-pricing") === "true"
+        ? "pricing"
+        : item.getAttribute("data-open-sheet") === "true"
+          ? "costs"
+          : item.getAttribute("data-open-crm") === "true"
+            ? "crm"
+            : item.getAttribute("data-open-spools") === "true"
+              ? "spools"
+              : "optimizer");
+    item.classList.toggle("is-active", targetView === activeView);
   }
 }
 
 for (const navItem of document.querySelectorAll(".topnav .nav-item")) {
   navItem.addEventListener("click", (e) => {
-    if (navItem.getAttribute("data-open-pricing") === "true") {
-      e.preventDefault();
-      switchView("pricing");
-    } else if (navItem.getAttribute("data-open-sheet") === "true") {
-      e.preventDefault();
-      switchView("costs");
-    } else if (navItem.getAttribute("data-open-crm") === "true") {
-      e.preventDefault();
-      switchView("crm");
-    } else if (navItem.getAttribute("data-open-spools") === "true") {
-      e.preventDefault();
-      switchView("spools");
-    } else {
-      e.preventDefault();
-      switchView("optimizer");
+    e.preventDefault();
+    const targetView =
+      navItem.getAttribute("data-open-view") ||
+      (navItem.getAttribute("data-open-pricing") === "true"
+        ? "pricing"
+        : navItem.getAttribute("data-open-sheet") === "true"
+          ? "costs"
+          : navItem.getAttribute("data-open-crm") === "true"
+            ? "crm"
+            : navItem.getAttribute("data-open-spools") === "true"
+              ? "spools"
+              : "optimizer");
+    switchView(targetView);
+    if (targetView === "optimizer") {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   });
@@ -2613,13 +2683,7 @@ for (const langBtn of document.querySelectorAll("[data-lang-btn]")) {
     if (next && next !== getLang()) {
       setLang(next);
       renderStandalonePricing();
-      if (activeView === "costs") {
-        renderCostsSheet();
-      } else if (activeView === "crm") {
-        renderCrmView();
-      } else if (activeView === "spools") {
-        renderSpoolsView();
-      }
+      if (activeView !== "pricing") rerenderActiveSubView();
       if (renderedResults.length > 0) {
         rerenderAllCards();
       } else {
