@@ -36,50 +36,52 @@ export function buildConsignmentContractText(c, settings = getStudioSettings(), 
   const studioName = settings.studioName || "Sala de Máquinas 3D";
   const senderEmail = settings.senderEmail || "";
   const pixKey = settings.pixKey || "";
-  const totalLotValue = (Number(c.qtyLeft) || 0) * (Number(c.unitPrice) || 0);
-  const netUnit = (Number(c.unitPrice) || 0) * (1 - (Number(c.commissionPct) || 0) / 100);
+  const qtyLeft = Number(c.qtyLeft) || 0;
+  const qtyInStore = Number(c.qtyInStore ?? qtyLeft) || 0;
+  const unitPrice = Number(c.unitPrice) || 0;
+  const totalLotValue = qtyLeft * unitPrice;
+  const netUnit = unitPrice * (1 - (Number(c.commissionPct) || 0) / 100);
 
   return [
-    `TERMO / CONTRATO DE CONSIGNAÇÃO DE MERCADORIAS — #${c.contractNumber}`,
-    `================================================================`,
-    ``,
-    `CONSIGNANTE: ${studioName}`,
-    senderEmail ? `E-mail oficial: ${senderEmail}` : "",
-    settings.sellerPhone ? `Contato: ${settings.sellerPhone}` : "",
-    ``,
-    `CONSIGNATÁRIO (ESTABELECIMENTO): ${c.storeName}`,
-    c.storeDocument ? `CPF/CNPJ: ${c.storeDocument}` : "",
+    `TERMO DE CONSENTIMENTO E CONSIGNAÇÃO — #${c.contractNumber}`,
+    `------------------------------------------------`,
+    `Estabelecimento: ${c.storeName}`,
     c.storeContact ? `Responsável: ${c.storeContact}` : "",
+    c.storeDocument ? `CPF/CNPJ: ${c.storeDocument}` : "",
     c.storeEmail ? `E-mail: ${c.storeEmail}` : "",
-    c.storeAddress ? `Endereço: ${c.storeAddress}` : "",
+    `Data da entrega: ${c.startDate || new Date().toISOString().slice(0, 10)}`,
+    c.nextCheckDate ? `Próxima conferência: ${c.nextCheckDate}` : "",
     ``,
-    `1. OBJETO DA CONSIGNAÇÃO`,
-    `O Consignante entrega ao Consignatário, em regime de consignação para exposição e revenda, os seguintes itens:`,
+    `ITENS E QUANTIDADES DEIXADAS EM CONSIGNAÇÃO:`,
     `• Produto: ${c.itemName}`,
-    `• Quantidade entregue: ${c.qtyLeft} unidade(s)`,
-    `• Valor unitário de referência: ${formatMoney(c.unitPrice, lang)}`,
-    `• Comissão do estabelecimento: ${c.commissionPct || 0}% (repasse líquido por unidade vendida: ${formatMoney(netUnit, lang)})`,
-    `• Valor total do lote em guarda: ${formatMoney(totalLotValue, lang)}`,
-    `• Data de entrega: ${c.startDate || new Date().toISOString().slice(0, 10)}`,
-    c.nextCheckDate ? `• Previsão de conferência: ${c.nextCheckDate}` : "",
+    `• Quantidade deixada: ${qtyLeft} unidade(s)`,
+    qtyInStore !== qtyLeft ? `• Saldo atual na loja: ${qtyInStore} unidade(s)` : "",
+    `• Valor unitário: ${formatMoney(unitPrice, lang)}`,
+    `• Comissão da loja: ${c.commissionPct || 0}% (repasse por peça vendida: ${formatMoney(netUnit, lang)})`,
+    `• Valor total das peças deixadas: ${formatMoney(totalLotValue, lang)}`,
     ``,
-    `2. GUARDA, CONSERVAÇÃO E RESPONSABILIDADE INTEGRAL POR PERDAS`,
-    `O estabelecimento Consignatário assume total e irrestrita responsabilidade pela guarda, conservação e integridade das mercadorias desde o momento do recebimento até sua efetiva venda ou devolução formal ao Consignante.`,
-    `Em caso de perda, extravio, furto, roubo, quebra ou qualquer dano que impossibilite a comercialização ou devolução das peças em perfeito estado, é de responsabilidade exclusiva do Consignatário efetuar o pagamento integral (100% do valor unitário de referência: ${formatMoney(c.unitPrice, lang)} por unidade) referente a cada item faltante ou danificado, sem desconto de comissão.`,
-    ``,
-    `3. CONFERÊNCIA, ACERTO DE CONTAS E DEVOLUÇÃO`,
-    `Na data de conferência acordada, será feita a contagem física das peças remanescentes. O valor devido referente às unidades vendidas (líquido de comissão) somado a eventuais perdas/extravios deverá ser quitado no ato da conferência.`,
+    `TERMO DE CONSENTIMENTO E RESPONSABILIDADE:`,
+    `Declaro que recebi em consignação a quantidade exata de ${qtyLeft} unidade(s) de "${c.itemName}" listada acima.`,
+    `Estou ciente de que a guarda e conservação das peças são de responsabilidade do estabelecimento. Comprometo-me a acertar o valor das peças vendidas (descontada a comissão combinada) e a pagar integralmente (${formatMoney(unitPrice, lang)} por unidade, sem desconto de comissão) por eventuais perdas, extravios, furtos ou danos.`,
+    `As peças não vendidas e em perfeito estado poderão ser devolvidas na conferência.`,
     pixKey ? `Chave PIX para acerto: ${pixKey}` : "",
-    `Peças não vendidas e em perfeito estado poderão ser devolvidas ao Consignante mediante conferência conjunta.`,
+    c.notes ? `Observações: ${c.notes}` : "",
     ``,
-    c.notes ? `Observações: ${c.notes}\n` : "",
-    `Ao responder este e-mail com "DE ACORDO" ou assinar a via física/PDF, o Consignatário declara ciência e concordância integral com todos os termos acima.`,
+    `Para confirmar o recebimento e concordância, basta responder este e-mail com "DE ACORDO".`,
     ``,
     `Atenciosamente,`,
     senderEmail ? `${studioName} (${senderEmail})` : studioName,
   ]
     .filter((line, idx, arr) => line !== "" || (idx > 0 && arr[idx - 1] !== ""))
     .join("\n");
+}
+
+export function buildMailtoUrl(toEmail, subject, body) {
+  const params = new URLSearchParams({
+    subject,
+    body,
+  });
+  return `mailto:${encodeURIComponent(String(toEmail || "").trim())}?${params.toString().replace(/\+/g, "%20")}`;
 }
 
 export function buildGmailComposeUrl(toEmail, subject, body, senderEmail = "") {
@@ -99,32 +101,35 @@ function openPrintableContract(c, settings, lang) {
   if (!win) return;
   const studioName = settings.studioName || "Sala de Máquinas 3D";
   const senderEmail = settings.senderEmail || "";
-  const totalLotValue = (Number(c.qtyLeft) || 0) * (Number(c.unitPrice) || 0);
-  const netUnit = (Number(c.unitPrice) || 0) * (1 - (Number(c.commissionPct) || 0) / 100);
+  const qtyLeft = Number(c.qtyLeft) || 0;
+  const unitPrice = Number(c.unitPrice) || 0;
+  const totalLotValue = qtyLeft * unitPrice;
+  const netUnit = unitPrice * (1 - (Number(c.commissionPct) || 0) / 100);
 
   const html = `<!DOCTYPE html>
-<html lang="pt-BR"><head><meta charset="UTF-8"><title>Contrato Consignação #${escapeHtml(c.contractNumber)}</title>
+<html lang="pt-BR"><head><meta charset="UTF-8"><title>Termo de Consentimento #${escapeHtml(c.contractNumber)}</title>
 <style>
   body{font-family:Inter,-apple-system,sans-serif;color:#222c28;margin:0;padding:38px;background:#fff;line-height:1.58}
-  .doc{max-width:760px;margin:0 auto}
-  .top{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #1C5F67;padding-bottom:14px;margin-bottom:22px}
+  .doc{max-width:720px;margin:0 auto}
+  .top{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #1C5F67;padding-bottom:14px;margin-bottom:20px}
   h1{margin:0;font-size:20px;color:#1C5F67}
-  h2{font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:#1C5F67;margin:22px 0 8px}
+  h2{font-size:13.5px;text-transform:uppercase;letter-spacing:.04em;color:#1C5F67;margin:20px 0 8px}
   .meta{font-size:12.5px;color:#52615d}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px}
-  .box{background:#f4f7f7;border:1px solid #dbe4e4;border-radius:8px;padding:12px 14px;font-size:13px}
-  .clause-warn{background:#fff8ec;border:1px solid #e7c98f;border-left:4px solid #b45309;border-radius:8px;padding:12px 16px;font-size:13.5px;margin:10px 0}
-  table{width:100%;border-collapse:collapse;margin:12px 0}
+  .qty-banner{display:flex;justify-content:space-between;align-items:center;background:#eaf4f5;border:1px solid #b8d8dc;border-radius:10px;padding:14px 18px;margin-bottom:16px}
+  .qty-big{font-size:22px;font-weight:700;color:#144B52}
+  .box{background:#f4f7f7;border:1px solid #dbe4e4;border-radius:8px;padding:12px 14px;font-size:13px;margin-bottom:14px}
+  .consent{background:#fff8ec;border:1px solid #e7c98f;border-left:4px solid #b45309;border-radius:8px;padding:14px 16px;font-size:13.5px;margin:12px 0}
+  table{width:100%;border-collapse:collapse;margin:10px 0}
   th,td{padding:9px 8px;border-bottom:1px solid #e2e8e8;font-size:13px;text-align:left}
   th{color:#52615d;font-size:11.5px;text-transform:uppercase}
-  .sigs{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:52px}
+  .sigs{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:48px}
   .sig-line{border-top:1px solid #363e3a;padding-top:8px;font-size:12.5px;text-align:center}
   @media print{.no-print{display:none} body{padding:12px}}
 </style></head><body><div class="doc">
   <div class="top">
     <div>
-      <h1>CONTRATO DE CONSIGNAÇÃO DE MERCADORIAS</h1>
-      <div class="meta">${escapeHtml(studioName)} · ${escapeHtml(senderEmail)}</div>
+      <h1>TERMO DE CONSENTIMENTO — CONSIGNAÇÃO</h1>
+      <div class="meta">${escapeHtml(studioName)}${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ""}</div>
     </div>
     <div style="text-align:right">
       <strong>#${escapeHtml(c.contractNumber)}</strong>
@@ -132,54 +137,52 @@ function openPrintableContract(c, settings, lang) {
     </div>
   </div>
 
-  <div class="grid">
-    <div class="box">
-      <strong>CONSIGNANTE</strong><br>
-      ${escapeHtml(studioName)}<br>
-      E-mail: ${escapeHtml(senderEmail)}
-      ${settings.sellerPhone ? `<br>Tel: ${escapeHtml(settings.sellerPhone)}` : ""}
-      ${settings.pixKey ? `<br>PIX: ${escapeHtml(settings.pixKey)}` : ""}
+  <div class="qty-banner">
+    <div>
+      <div class="meta">Produto deixado em consignação</div>
+      <strong style="font-size:16px">${escapeHtml(c.itemName)}</strong>
     </div>
-    <div class="box">
-      <strong>CONSIGNATÁRIO (ESTABELECIMENTO)</strong><br>
-      ${escapeHtml(c.storeName)}<br>
-      ${c.storeDocument ? `CPF/CNPJ: ${escapeHtml(c.storeDocument)}<br>` : ""}
-      ${c.storeContact ? `Resp.: ${escapeHtml(c.storeContact)}<br>` : ""}
-      ${c.storeEmail ? `E-mail: ${escapeHtml(c.storeEmail)}<br>` : ""}
-      ${c.storeAddress ? escapeHtml(c.storeAddress) : ""}
+    <div style="text-align:right">
+      <div class="meta">Quantidade deixada</div>
+      <div class="qty-big">${qtyLeft} unidade(s)</div>
     </div>
   </div>
 
-  <h2>1. Mercadorias Entregues em Consignação</h2>
+  <div class="box">
+    <strong>Estabelecimento:</strong> ${escapeHtml(c.storeName)}
+    ${c.storeContact ? ` · <strong>Responsável:</strong> ${escapeHtml(c.storeContact)}` : ""}
+    ${c.storeDocument ? ` · <strong>CPF/CNPJ:</strong> ${escapeHtml(c.storeDocument)}` : ""}
+    ${c.storeEmail ? `<br><strong>E-mail:</strong> ${escapeHtml(c.storeEmail)}` : ""}
+    ${c.storeAddress ? `<br><strong>Endereço:</strong> ${escapeHtml(c.storeAddress)}` : ""}
+  </div>
+
   <table>
     <thead><tr>
-      <th>Produto</th><th>Qtd</th><th>Valor Unit.</th><th>Comissão</th><th>Repasse Unit.</th><th>Total Lote</th>
+      <th>Produto</th><th>Qtd Deixada</th><th>Valor Unit.</th><th>Comissão</th><th>Repasse Unit.</th><th>Total em Guarda</th>
     </tr></thead>
     <tbody><tr>
       <td><strong>${escapeHtml(c.itemName)}</strong></td>
-      <td>${c.qtyLeft}</td>
-      <td>${escapeHtml(formatMoney(c.unitPrice, lang))}</td>
+      <td><strong>${qtyLeft} un</strong></td>
+      <td>${escapeHtml(formatMoney(unitPrice, lang))}</td>
       <td>${c.commissionPct || 0}%</td>
       <td>${escapeHtml(formatMoney(netUnit, lang))}</td>
       <td><strong>${escapeHtml(formatMoney(totalLotValue, lang))}</strong></td>
     </tr></tbody>
   </table>
 
-  <h2>2. Guarda e Responsabilidade Integral por Perdas e Extravios</h2>
-  <div class="clause-warn">
-    <strong>CLÁUSULA DE RESPONSABILIDADE POR PERDAS:</strong> O estabelecimento Consignatário assume integral responsabilidade pela guarda, conservação e integridade das mercadorias recebidas em consignação. Em caso de <strong>perda, extravio, furto, roubo, quebra ou dano</strong> que impeça a venda ou devolução das peças em perfeito estado, obriga-se o Consignatário a pagar ao Consignante <strong>100% do valor unitário de referência (${escapeHtml(formatMoney(c.unitPrice, lang))} por unidade)</strong> referente a cada item faltante ou danificado, sem aplicação de desconto de comissão.
+  <h2>Consentimento e Responsabilidade</h2>
+  <div class="consent">
+    Declaro que recebi em consignação a quantidade exata de <strong>${qtyLeft} unidade(s)</strong> de <strong>${escapeHtml(c.itemName)}</strong> acima descrita. Estou ciente de que a guarda e conservação das peças são de responsabilidade do estabelecimento, comprometendo-me a acertar o valor das peças vendidas (descontada a comissão combinada) e a pagar <strong>100% do valor unitário (${escapeHtml(formatMoney(unitPrice, lang))})</strong> por eventuais perdas, extravios, furtos ou danos. Peças não vendidas e intactas poderão ser devolvidas na conferência${c.nextCheckDate ? ` (prevista para <strong>${escapeHtml(c.nextCheckDate)}</strong>)` : ""}.
   </div>
-
-  <h2>3. Conferência, Acerto e Devolução</h2>
-  <p style="font-size:13.5px">As conferências de estoque serão realizadas periodicamente${c.nextCheckDate ? ` (próxima prevista para <strong>${escapeHtml(c.nextCheckDate)}</strong>)` : ""}. No ato da conferência, será efetuado o pagamento das peças vendidas (valor líquido após comissão) acrescido de eventuais perdas apuradas. Peças não vendidas e intactas podem ser devolvidas mediante conferência.</p>
+  ${settings.pixKey ? `<div class="box"><strong>Chave PIX para acerto:</strong> ${escapeHtml(settings.pixKey)}</div>` : ""}
   ${c.notes ? `<p style="font-size:13px;color:#52615d"><strong>Observações:</strong> ${escapeHtml(c.notes)}</p>` : ""}
 
   <div class="sigs">
-    <div class="sig-line"><strong>${escapeHtml(studioName)}</strong><br>Consignante (${escapeHtml(senderEmail)})</div>
-    <div class="sig-line"><strong>${escapeHtml(c.storeName)}</strong><br>Consignatário${c.storeContact ? ` — ${escapeHtml(c.storeContact)}` : ""}</div>
+    <div class="sig-line"><strong>${escapeHtml(studioName)}</strong><br>${escapeHtml(senderEmail || "Consignante")}</div>
+    <div class="sig-line"><strong>${escapeHtml(c.storeName)}</strong><br>De acordo${c.storeContact ? ` — ${escapeHtml(c.storeContact)}` : ""}</div>
   </div>
 
-  <div class="no-print" style="margin-top:28px;text-align:right">
+  <div class="no-print" style="margin-top:26px;text-align:right">
     <button onclick="window.print()" style="background:#1C5F67;color:#fff;border:none;padding:10px 18px;border-radius:8px;cursor:pointer;font-weight:600">Imprimir / Salvar PDF</button>
   </div>
 </div></body></html>`;
@@ -202,6 +205,7 @@ export function buildConsignmentView({ t, getLang, onBack, onDataChanged }) {
     storeFormOpen: false,
     editingStore: null,
     checkingLotId: null,
+    termLotId: null,
   };
 
   // Header
@@ -474,7 +478,7 @@ export function buildConsignmentView({ t, getLang, onBack, onDataChanged }) {
         });
         storeId = createdStore.id;
       }
-      await saveConsignment({
+      const created = await saveConsignment({
         storeId,
         storeName: storeNameInp.value,
         storeEmail: storeEmailInp.value,
@@ -489,7 +493,8 @@ export function buildConsignmentView({ t, getLang, onBack, onDataChanged }) {
         notes: notesInp.value,
       });
       state.lotFormOpen = false;
-      showToast(isPt ? "Lote consignado registrado! Contrato pronto para envio." : "Consignment saved! Contract ready.");
+      state.termLotId = created.id;
+      showToast(isPt ? "Lote salvo! Revise o Termo de Consentimento abaixo e envie por e-mail." : "Lot saved! Review the Consent Term below and email it.");
       await reload();
     });
 
@@ -738,35 +743,27 @@ export function buildConsignmentView({ t, getLang, onBack, onDataChanged }) {
       const actions = el("div", "studio-inv-actions");
       const leftBtns = el("div", "studio-qty-controls");
 
-      const btnCheck = el("button", "btn btn-primary btn-xs", isPt ? "Conferir" : "Check-in");
+      const btnCheck = el("button", "btn btn-secondary btn-xs", isPt ? "Conferir" : "Check-in");
       btnCheck.type = "button";
       btnCheck.addEventListener("click", () => {
         state.checkingLotId = state.checkingLotId === lot.id ? null : lot.id;
+        state.termLotId = null;
         renderBody();
       });
 
-      const btnEmail = el("button", "btn btn-secondary btn-xs", isPt ? "Enviar E-mail" : "Send Email");
-      btnEmail.type = "button";
-      btnEmail.title = `${isPt ? "Abrir Gmail com" : "Open Gmail with"} ${senderEmail}`;
-      btnEmail.addEventListener("click", async () => {
-        const subject = `Contrato de Consignação #${lot.contractNumber} — ${lot.itemName} (${settings.studioName || "Sala de Máquinas 3D"})`;
-        const body = buildConsignmentContractText(lot, settings, lang);
-        const gmailUrl = buildGmailComposeUrl(lot.storeEmail, subject, body, senderEmail);
-        window.open(gmailUrl, "_blank", "noopener,noreferrer");
-        await saveConsignment({ ...lot, contractSentAt: new Date().toISOString() });
-        showToast(
-          isPt
-            ? `Gmail aberto para ${lot.storeEmail || "o estabelecimento"} (conta ${senderEmail}).`
-            : `Gmail opened for ${lot.storeEmail || "store"} (${senderEmail}).`
-        );
-        await reload();
+      const btnTerm = el("button", "btn btn-primary btn-xs", isPt ? "Termo & E-mail" : "Consent & Email");
+      btnTerm.type = "button";
+      btnTerm.addEventListener("click", () => {
+        state.termLotId = state.termLotId === lot.id ? null : lot.id;
+        state.checkingLotId = null;
+        renderBody();
       });
 
-      const btnPdf = el("button", "btn btn-ghost btn-xs", "Contrato PDF");
+      const btnPdf = el("button", "btn btn-ghost btn-xs", "PDF");
       btnPdf.type = "button";
       btnPdf.addEventListener("click", () => openPrintableContract(lot, settings, lang));
 
-      leftBtns.append(btnCheck, btnEmail, btnPdf);
+      leftBtns.append(btnTerm, btnCheck, btnPdf);
 
       const btnDel = el("button", "btn btn-ghost btn-xs crm-btn-danger", "×");
       btnDel.type = "button";
@@ -780,6 +777,56 @@ export function buildConsignmentView({ t, getLang, onBack, onDataChanged }) {
       card.append(top, stats, contractMeta, actions);
       if (state.checkingLotId === lot.id) {
         card.append(renderCheckInPanel(lot));
+      }
+      if (state.termLotId === lot.id) {
+        const termPanel = el("div", "studio-checkin-panel");
+        const subject = `Termo de Consentimento #${lot.contractNumber} — ${lot.qtyLeft}x ${lot.itemName} (${settings.studioName || "Sala de Máquinas 3D"})`;
+        const bodyText = buildConsignmentContractText(lot, settings, lang);
+
+        termPanel.append(
+          el("strong", "", isPt ? "Termo de Consentimento (Envio por E-mail)" : "Consent Term (Email Dispatch)"),
+          el(
+            "p",
+            "studio-muted-note",
+            isPt
+              ? `Destinatário: ${lot.storeEmail || "(sem e-mail cadastrado)"} · Quantidade deixada: ${lot.qtyLeft} un`
+              : `Recipient: ${lot.storeEmail || "(no email set)"} · Quantity left: ${lot.qtyLeft} units`
+          )
+        );
+
+        const pre = el("pre", "studio-term-preview", bodyText);
+        termPanel.append(pre);
+
+        const termActs = el("div", "studio-form-actions");
+        const btnGmail = el("button", "btn btn-primary btn-xs", isPt ? "Enviar via Gmail" : "Send via Gmail");
+        btnGmail.type = "button";
+        btnGmail.addEventListener("click", async () => {
+          window.open(buildGmailComposeUrl(lot.storeEmail, subject, bodyText, senderEmail), "_blank", "noopener,noreferrer");
+          await saveConsignment({ ...lot, contractSentAt: new Date().toISOString() });
+          showToast(isPt ? `Gmail aberto para ${lot.storeEmail || "o estabelecimento"}.` : "Gmail opened.");
+          await reload();
+        });
+
+        const btnMailto = el("a", "btn btn-secondary btn-xs", isPt ? "App de E-mail" : "Email App");
+        btnMailto.href = buildMailtoUrl(lot.storeEmail, subject, bodyText);
+        btnMailto.addEventListener("click", async () => {
+          await saveConsignment({ ...lot, contractSentAt: new Date().toISOString() });
+        });
+
+        const btnCopy = el("button", "btn btn-ghost btn-xs", isPt ? "Copiar texto" : "Copy text");
+        btnCopy.type = "button";
+        btnCopy.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(bodyText);
+            showToast(isPt ? "Termo copiado!" : "Term copied!");
+          } catch {
+            showToast(isPt ? "Não foi possível copiar automaticamente." : "Copy failed.");
+          }
+        });
+
+        termActs.append(btnGmail, btnMailto, btnCopy);
+        termPanel.append(termActs);
+        card.append(termPanel);
       }
       list.append(card);
     }

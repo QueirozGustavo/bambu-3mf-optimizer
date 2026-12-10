@@ -4066,7 +4066,7 @@ html {
 }
 
 .mw-shell--single .mw-topbar {
-  padding: 0 20px;
+  padding: 8px 20px 10px;
   height: auto;
   min-height: 60px;
 }
@@ -4075,11 +4075,11 @@ html {
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
-  min-height: 60px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px 16px;
 }
 
 .topbar-brand {
@@ -4095,25 +4095,22 @@ html {
 }
 
 .topnav {
-  display: inline-flex;
+  order: 3;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 4px;
   border-radius: 11px;
   background: var(--bg-inset);
   border: 1px solid var(--border-subtle);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.topnav::-webkit-scrollbar {
-  display: none;
 }
 
 .topnav .nav-item {
   display: inline-flex;
   align-items: center;
-  padding: 6px 13px;
+  padding: 6px 12px;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
@@ -4375,3 +4372,4 @@ html {
   .studio-cal-grid { gap: 3px; }
   .studio-cal-cell { min-height: 54px; padding: 4px; }
 }
+.studio-term-preview { margin: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--bg-surface); border: 1px solid var(--border-subtle); font-family: var(--font-sans); font-size: 12.5px; line-height: 1.55; color: var(--ink-primary); white-space: pre-wrap; max-height: 260px; overflow-y: auto; }
