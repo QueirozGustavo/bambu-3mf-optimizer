@@ -51,6 +51,7 @@ def _run(files: list[Path], args) -> tuple[list, int]:
                     orca_ultra=args.orca_ultra,
                     easy_supports=args.easy_supports,
                     crisp_text=args.crisp_text,
+                    repair_meshes=args.repair_meshes,
                 )
             )
         except NotBambuProject as exc:
@@ -123,6 +124,11 @@ def main(argv: list[str] | None = None) -> int:
         "--crisp-text",
         action="store_true",
         help="optimize for legible embossed/engraved names and logos (Arachne, 0.36mm lines, 0.12mm layers, 45mm/s outer wall, ironing)",
+    )
+    parser.add_argument(
+        "--repair-meshes",
+        action="store_true",
+        help="automatically repair non-manifold edges, duplicate faces, and open boundary holes in .3mf meshes",
     )
     parser.add_argument("--auto-brim", action="store_true",
                         help="automatically apply outer brim (5-8 mm) when tall/slender parts are detected")

@@ -29,6 +29,7 @@ const optHideLines = document.getElementById("opt-hide-lines");
 const optOrcaUltra = document.getElementById("opt-orca-ultra");
 const optEasySupports = document.getElementById("opt-easy-supports");
 const optCrispText = document.getElementById("opt-crisp-text");
+const optRepairMeshes = document.getElementById("opt-repair-meshes");
 const optPreserveManual = document.getElementById("opt-preserve-manual");
 const optAnalyzeGeometry = document.getElementById("opt-analyze-geometry");
 const optDryRun = document.getElementById("opt-dry-run");
@@ -487,6 +488,7 @@ function currentOptions() {
     orcaUltra: Boolean(optOrcaUltra && optOrcaUltra.checked),
     easySupports: Boolean(optEasySupports && optEasySupports.checked),
     crispText: Boolean(optCrispText && optCrispText.checked),
+    repairMeshes: Boolean(optRepairMeshes && optRepairMeshes.checked),
     profile: selectedProfile(),
   };
 }
