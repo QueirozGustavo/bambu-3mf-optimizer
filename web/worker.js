@@ -5,7 +5,7 @@
 
 const PYODIDE_INDEX_URL = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const PYODIDE_MJS_URL = `${PYODIDE_INDEX_URL}pyodide.mjs`;
-const PACKAGE_FILES = ["__init__.py", "estimate.py", "geometry.py", "materials.py", "noams.py", "optimizer.py", "report.py"];
+const PACKAGE_FILES = ["__init__.py", "estimate.py", "geometry.py", "materials.py", "noams.py", "optimizer.py", "repair.py", "report.py"];
 
 const BRIDGE_PYTHON = `
 import base64
@@ -1130,6 +1130,7 @@ def optimize_bytes(
     orca_ultra: bool = False,
     easy_supports: bool = False,
     crisp_text: bool = False,
+    repair_meshes: bool = False,
 ):
     safe_name = Path(filename).name or "project.3mf"
     if safe_name.lower().endswith(".gcode.3mf"):
@@ -1166,6 +1167,7 @@ def optimize_bytes(
                 orca_ultra=bool(orca_ultra),
                 easy_supports=bool(easy_supports),
                 crisp_text=bool(crisp_text),
+                repair_meshes=bool(repair_meshes),
             )
         except NotBambuProject as exc:
             return (
@@ -1916,7 +1918,8 @@ async function runOptimize(pyodide, id, filename, uint8Data, options = {}, paint
     String(options.hideLines || "off"),
     Boolean(options.orcaUltra),
     Boolean(options.easySupports),
-    Boolean(options.crispText)
+    Boolean(options.crispText),
+    Boolean(options.repairMeshes)
   );
   try {
     const jsonText = tupleProxy.get(0);

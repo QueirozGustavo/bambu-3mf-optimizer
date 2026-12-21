@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import estimate, geometry, materials
+from . import estimate, geometry, materials, repair
 
 PROJECT_SETTINGS = "Metadata/project_settings.config"
 MODEL_SETTINGS = "Metadata/model_settings.config"
@@ -175,6 +175,7 @@ class Result:
     material_report: dict[str, Any] | None = None
     estimates: dict[str, Any] | None = None
     preflight: dict[str, Any] | None = None
+    manifold_report: dict[str, Any] | None = None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -707,7 +708,13 @@ def build_warnings(
 # --------------------------------------------------------------------------- packaging
 
 
-def _write_archive(source: Path, target: Path, new_settings: bytes) -> None:
+def _write_archive(
+    source: Path,
+    target: Path,
+    new_settings: bytes,
+    extra_entries: dict[str, bytes] | None = None,
+) -> None:
+    overrides = extra_entries or {}
     with zipfile.ZipFile(source) as zin, zipfile.ZipFile(target, "w") as zout:
         for info in zin.infolist():
             zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
@@ -718,6 +725,9 @@ def _write_archive(source: Path, target: Path, new_settings: bytes) -> None:
             if info.filename == PROJECT_SETTINGS:
                 zout.writestr(zi, new_settings)
                 continue
+            if info.filename in overrides:
+                zout.writestr(zi, overrides[info.filename])
+                continue
             if info.is_dir():
                 zout.writestr(zi, b"")
                 continue
@@ -725,7 +735,13 @@ def _write_archive(source: Path, target: Path, new_settings: bytes) -> None:
                 shutil.copyfileobj(src, dst, 1024 * 1024)
 
 
-def validate(source: Path, output: Path, expected: dict) -> None:
+def validate(
+    source: Path,
+    output: Path,
+    expected: dict,
+    allowed_changed: set[str] | None = None,
+) -> None:
+    mutable = {PROJECT_SETTINGS} | (allowed_changed or set())
     with zipfile.ZipFile(output) as zout, zipfile.ZipFile(source) as zin:
         bad = zout.testzip()
         if bad is not None:
@@ -733,7 +749,7 @@ def validate(source: Path, output: Path, expected: dict) -> None:
         if zout.namelist() != zin.namelist():
             raise OptimizerError("Output archive entries differ from the original")
         for a, b in zip(zin.infolist(), zout.infolist()):
-            if a.filename != PROJECT_SETTINGS and (a.CRC != b.CRC or a.file_size != b.file_size):
+            if a.filename not in mutable and (a.CRC != b.CRC or a.file_size != b.file_size):
                 raise OptimizerError(f"Entry changed unexpectedly: {a.filename}")
         try:
             written = json.loads(zout.read(PROJECT_SETTINGS).decode("utf-8"))
@@ -762,6 +778,7 @@ def preflight_audit(
     geo: geometry.GeometryReport | None,
     brim_advice: dict[str, Any] | None = None,
     material_report: dict[str, Any] | None = None,
+    manifold_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run deep pre-flight checks on geometry, overrides, and slicer physics; return a 0-100 score."""
     checks: list[dict[str, str]] = []
@@ -902,6 +919,25 @@ def preflight_audit(
             "detail": material_report.get("summary") or "Verifique a aba Tempo & Bico → Materiais AMS.",
         })
 
+    # 8. Non-manifold / open mesh edges check
+    if manifold_report and manifold_report.get("affected_meshes", 0) > 0:
+        findings = manifold_report.get("findings") or []
+        unrepaired = [f for f in findings if not f.get("repaired")]
+        if unrepaired:
+            tot_nm = sum(int(f.get("non_manifold_edges", 0)) for f in unrepaired)
+            tot_op = sum(int(f.get("open_edges", 0)) for f in unrepaired)
+            top_names = ", ".join(
+                f"{f['name']} ({f['non_manifold_edges']} non-manifold, {f['open_edges']} abertas)"
+                for f in unrepaired[:3]
+            )
+            deductions += 20 if tot_nm > 0 else 10
+            checks.append({
+                "id": "manifold_integrity",
+                "severity": "critical" if tot_nm > 0 else "warning",
+                "title": f"Malha com {tot_nm} arestas non-manifold e {tot_op} abertas ({len(unrepaired)} peça(s))",
+                "detail": f"{top_names}. Ative 'Reparar malhas non-manifold' (--repair-meshes) para corrigir automaticamente.",
+            })
+
     score = max(0, min(100, 100 - deductions))
     critical_count = sum(1 for c in checks if c["severity"] == "critical")
     warning_count = sum(1 for c in checks if c["severity"] == "warning")
@@ -939,6 +975,7 @@ def process_file(
     orca_ultra: bool = False,
     easy_supports: bool = False,
     crisp_text: bool = False,
+    repair_meshes: bool = False,
 ) -> Result:
     if profile not in PROFILES:
         raise OptimizerError(f"Unknown profile '{profile}'. Expected one of: {', '.join(PROFILES)}")
@@ -966,11 +1003,20 @@ def process_file(
         model = _read_model_settings(zf.read(MODEL_SETTINGS) if MODEL_SETTINGS in names else None)
         bambu_slice = estimate.read_slice_info(zf)
         geo = None
+        manifold_obj: repair.ManifoldReport | None = None
+        repaired_entries: dict[str, bytes] = {}
         if analyze_geometry:
             try:
                 geo = geometry.analyze(zf, model.names)
             except Exception:  # geometry is advisory only; never block optimisation
                 geo = None
+            try:
+                manifold_obj = repair.inspect_manifold(zf, model.names)
+                if repair_meshes and manifold_obj.has_issues and not dry_run:
+                    repaired_entries = repair.repair_archive_meshes(zf, manifold_obj)
+            except Exception:  # never block optimisation on exotic mesh files
+                manifold_obj = None
+                repaired_entries = {}
 
     original_cfg = copy.deepcopy(cfg)
     insp = inspect(cfg, model, geo)
@@ -1184,6 +1230,20 @@ def process_file(
             "note": "Rough geometric estimate (±25%); re-slice in Bambu Studio for exact time.",
         }
 
+    manifold_dict = manifold_obj.to_dict() if manifold_obj is not None else None
+    if manifold_obj is not None and manifold_obj.has_issues:
+        for f in manifold_obj.findings:
+            if f.repaired:
+                warnings.append(
+                    f"Mesh repaired ({f.name}): {f.non_manifold_edges} non-manifold / {f.open_edges} open edges "
+                    f"-> {f.after_non_manifold_edges} non-manifold / {f.after_open_edges} open edges."
+                )
+            else:
+                warnings.append(
+                    f"Non-manifold mesh ({f.name}): {f.non_manifold_edges} non-manifold edges, "
+                    f"{f.open_edges} open edges (enable --repair-meshes to fix automatically)."
+                )
+
     preflight = preflight_audit(
         cfg=cfg,
         insp=insp,
@@ -1191,6 +1251,7 @@ def process_file(
         geo=geo,
         brim_advice=brim_advice,
         material_report=material_report,
+        manifold_report=manifold_dict,
     )
 
     result = Result(
@@ -1208,6 +1269,7 @@ def process_file(
         material_report=material_report,
         estimates=estimates,
         preflight=preflight,
+        manifold_report=manifold_dict,
     )
     if dry_run:
         return result
@@ -1218,8 +1280,8 @@ def process_file(
     payload = json.dumps(cfg, indent=4, ensure_ascii=False).encode("utf-8")
     tmp = output.with_name(output.name + ".tmp")
     try:
-        _write_archive(source, tmp, payload)
-        validate(source, tmp, cfg)
+        _write_archive(source, tmp, payload, extra_entries=repaired_entries)
+        validate(source, tmp, cfg, allowed_changed=set(repaired_entries.keys()))
         os.replace(tmp, output)
     finally:
         if tmp.exists():
